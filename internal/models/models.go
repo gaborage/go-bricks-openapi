@@ -325,7 +325,8 @@ const (
 	// string on every toolchain and in every position (#111): MarshalText in
 	// the value method set with no MarshalJSON or MarshalJSONTo, and
 	// UnmarshalText with no UnmarshalJSON or UnmarshalJSONFrom, declared or
-	// promoted. Name is the type. It emits
+	// promoted. Name is the type. It is also a path, query or header parameter
+	// go-bricks binds through UnmarshalText, with no Name. It emits
 	// {type: string} and takes no validate keyword.
 	ShapeText ShapeKind = "text"
 )
