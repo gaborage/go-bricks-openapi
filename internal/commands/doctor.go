@@ -46,7 +46,7 @@ const (
 	// recognized patterns and the generator's emitted runtime contract have
 	// been verified against (fixtures + the demo-project acceptance run).
 	// Bump it as part of each framework-compatibility pass.
-	verifiedGoBricksVer = "v0.71.1"
+	verifiedGoBricksVer = "v0.75.0"
 
 	// File patterns
 	goFileExt   = ".go"
