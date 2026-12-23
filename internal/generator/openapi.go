@@ -57,6 +57,9 @@ func intPtr(v int) *int { return &v }
 // JOSEErrorEnvelope code-field description cannot drift apart.
 const joseAuthFailureCodes = "JOSE_DECRYPT_FAILED, JOSE_SIGNATURE_INVALID, JOSE_KID_UNKNOWN, JOSE_KID_MISSING"
 
+// joseBodyTooLargeCode is the pre-trust 413 code of a JOSE route.
+const joseBodyTooLargeCode = "JOSE_BODY_TOO_LARGE"
+
 // HTTP method names used in switch discriminants and operation generation.
 const (
 	httpMethodGet     = "GET"
@@ -668,16 +671,10 @@ func (g *OpenAPIGenerator) buildOperation(route *models.Route, opIDs map[string]
 	}
 
 	// Parameters (path, query, header) plus the remaining body fields.
-	params, bodyFields := g.extractParameters(route)
+	params, _ := g.extractParameters(route)
 	op.Parameters = appendMissingPathParams(params, route.Path)
 
-	// Emit a request body when there are body fields, OR when the route is
-	// JOSE-tagged (a JOSE request type may have only the sentinel field, with all
-	// "plaintext" fields filtered into header/path/query params or absent — but
-	// the route still expects an application/jose payload on the wire), OR when
-	// the request carries a Resolution: a struct Marshaler request (#111) keeps
-	// only its parameters in Fields, and a text one may have no exported field.
-	if route.Request != nil && (len(bodyFields) > 0 || route.Request.JOSE || route.Request.Resolution != nil) {
+	if g.documentsBody(route) {
 		op.RequestBody = g.buildRequestBody(route.Request)
 	}
 
@@ -775,10 +772,11 @@ func jsonMediaRef(name string) map[string]*OpenAPIMediaType {
 //     discovered (closing the "orphan component" window).
 //
 // Error responses: 400 and 500 are always present. 400 covers binding AND
-// validation failures — go-bricks (v0.45 through v0.71) returns 400 with
+// validation failures — go-bricks (v0.45 through v0.75) returns 400 with
 // details.validationErrors for both; 422 only arises from handler-level
 // BusinessLogicError, which is invisible to static analysis, so it is never
-// emitted here. The error schema
+// emitted here. A route that documents a request body, and every JOSE route, also
+// answers 413 to a body over the size limit. The error schema
 // is JOSEErrorEnvelope for JOSE routes (pre-trust failures leak nothing beyond
 // {code,message}), RawErrorResponse for raw routes, and ErrorResponse
 // otherwise.
@@ -824,6 +822,9 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 	// request on a sealed route. Post-trust failures (after inbound verify)
 	// are sealed application/jose envelopes; pre-trust ones cannot be (no
 	// established keys), hence the dual 500 content.
+	if errorSchema == schemaJOSEErrorEnvelope || g.documentsBody(route) {
+		responses["413"] = bodyTooLargeResponse(errorSchema)
+	}
 	if errorSchema == schemaJOSEErrorEnvelope {
 		responses["401"] = &OpenAPIResponse{
 			Description: "Unauthorized — JOSE decrypt/verify failure (" + joseAuthFailureCodes + ")",
@@ -841,6 +842,35 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 	// the documented success response rather than being clobbered by the 400 entry.
 	responses[successCode] = success
 	return responses
+}
+
+// bodyTooLargeResponse is the 413 of a route that reads a body: go-bricks
+// v0.73.0+ answers it with code BODY_TOO_LARGE when the body is over
+// server.bodylimit, and a JOSE route with JOSE_BODY_TOO_LARGE (v0.56.0+) when
+// it meets the limit itself. Like every documented error it carries the
+// route's own envelope; an over-limit Content-Length is refused before the
+// route is reached, in the standard one (README, "Known limitations").
+func bodyTooLargeResponse(errorSchema string) *OpenAPIResponse {
+	description := "Request Entity Too Large — request body over the server's size limit (BODY_TOO_LARGE)"
+	if errorSchema == schemaJOSEErrorEnvelope {
+		description = "Request Entity Too Large — request body over the JOSE size limit (" + joseBodyTooLargeCode + ")"
+	}
+	return &OpenAPIResponse{Description: description, Content: jsonMediaRef(errorSchema)}
+}
+
+// documentsBody reports whether route's operation has a request body: when
+// there are body fields, OR when the route is JOSE-tagged (a JOSE request type
+// may have only the sentinel field, with all "plaintext" fields filtered into
+// header/path/query params or absent — but the route still expects an
+// application/jose payload on the wire), OR when the request carries a
+// Resolution: a struct Marshaler request (#111) keeps only its parameters in
+// Fields, and a text one may have no exported field.
+func (g *OpenAPIGenerator) documentsBody(route *models.Route) bool {
+	if route.Request == nil {
+		return false
+	}
+	_, bodyFields := g.extractParameters(route)
+	return len(bodyFields) > 0 || route.Request.JOSE || route.Request.Resolution != nil
 }
 
 // responseHeaders documents each header name as a string-typed Header Object
@@ -1295,7 +1325,7 @@ func joseErrorEnvelopeSchema() *OpenAPISchema {
 	return &OpenAPISchema{
 		Type: typeObject,
 		Properties: map[string]*OpenAPIProperty{
-			propNameCode:    {Type: typeString, Description: "Machine-readable JOSE error code (e.g., " + joseAuthFailureCodes + ", JOSE_PLAINTEXT_REJECTED)"},
+			propNameCode:    {Type: typeString, Description: "Machine-readable JOSE error code (e.g., " + joseAuthFailureCodes + ", JOSE_PLAINTEXT_REJECTED, " + joseBodyTooLargeCode + ")"},
 			propNameMessage: {Type: typeString, Description: "Constant-time generic message — never reveals which key was tried or which library detected the failure"},
 		},
 		Required: []string{propNameCode, propNameMessage},

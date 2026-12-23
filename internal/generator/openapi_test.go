@@ -3743,8 +3743,44 @@ func TestJOSEErrorCatalog(t *testing.T) {
 
 	assert.Contains(t, spec, `"401"`, "JOSE decrypt/verify failures are 401")
 	assert.Contains(t, spec, `"415"`, "plaintext on a JOSE route is 415")
+	assert.Contains(t, spec, `"413"`, "an over-limit body on a JOSE route is 413")
 	assert.Contains(t, spec, "JOSE_PLAINTEXT_REJECTED")
+	assert.Contains(t, spec, "JOSE_BODY_TOO_LARGE")
 	assert.Contains(t, spec, "application/jose", "post-trust errors are sealed")
+}
+
+// TestBuildResponsesBodyTooLarge pins which routes document a 413 and in which
+// envelope: one with a request body and every JOSE route, in the route's own
+// error envelope, and a declared 413 rewrites nothing.
+func TestBuildResponsesBodyTooLarge(t *testing.T) {
+	body := []models.FieldInfo{{Name: "Name", Shape: prim("string"), JSONName: "name"}}
+	params := []models.FieldInfo{{Name: "ID", Shape: prim("string"), ParamType: paramTypePath, ParamName: "id"}}
+	tests := []struct {
+		name       string
+		route      models.Route
+		wantSchema string // "" when no 413 is documented
+		wantCode   string
+	}{
+		{"body", models.Route{Request: &models.TypeInfo{Name: "R", Fields: body}}, "ErrorResponse", "(BODY_TOO_LARGE)"},
+		{"declared too", models.Route{Request: &models.TypeInfo{Name: "R", Fields: body}, ErrorStatuses: []int{413}}, "ErrorResponse", "(BODY_TOO_LARGE)"},
+		{"raw response", models.Route{Request: &models.TypeInfo{Name: "R", Fields: body}, RawResponse: true}, "RawErrorResponse", "(BODY_TOO_LARGE)"},
+		{"JOSE request", models.Route{Request: &models.TypeInfo{Name: "R", JOSE: true}}, "JOSEErrorEnvelope", "(JOSE_BODY_TOO_LARGE)"},
+		{"JOSE response only", models.Route{Response: &models.TypeInfo{Name: "R", JOSE: true}}, "JOSEErrorEnvelope", "(JOSE_BODY_TOO_LARGE)"},
+		{"parameters only", models.Route{Request: &models.TypeInfo{Name: "R", Fields: params}}, "", ""},
+		{"no request", models.Route{}, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := New(defaultTitle, "1.0.0", defaultDescription).buildResponses(&tt.route)["413"]
+			if tt.wantSchema == "" {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Contains(t, got.Description, tt.wantCode)
+			assert.Equal(t, refPath(tt.wantSchema), got.Content[mediaJSON].Schema.Ref)
+		})
+	}
 }
 
 func TestPathTemplateVars(t *testing.T) {

@@ -167,8 +167,8 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 | `//openapi:meta` | exactly one type name, `Name` or `pkg.Name`, resolved in the file holding the registration (its package, or its imports) to a struct declared in this module | Documents the meta keys a `server.ResultWithMeta[T]` handler supplies (go-bricks types its `Meta` as `map[string]any`). The struct is emitted as an ordinary component, and the success envelope's `meta` becomes `allOf: [<the framework's timestamp/traceId object>, {$ref: <Type>}]`; `data` is unchanged, and a route without the directive keeps the two-key `meta`. It is not applied, with a warning, when the type is generic, does not resolve to a struct of this module, or is a Marshaler type; when the handler does not return `server.ResultWithMeta[T]` or `*server.ResultWithMeta[T]` (a `Result[T]`, `NoContentResult`, bare payload, unresolvable handler or raw `Add` route); on a `WithRawResponse()` route or a `204` route, which send no envelope `meta`, and on a JOSE route, whose `meta` is sealed (not documented); and when the struct declares, directly or through an embedded struct, a property named `timestamp` or `traceId`, keys go-bricks always writes itself. Repeated lines naming one type collapse, the first line's spelling naming the component (an alias names the type it aliases; a defined type is a type of its own); lines naming two types warn and neither applies. A refused directive adds no component. |
 | `//openapi:schema` | a type, exactly `string`, `integer`, `number` or `boolean`, and an optional format token copied verbatim (`//openapi:schema string decimal`) | States the wire schema of a Marshaler type the project declares (a Stated schema). In every JSON body position (field, pointer field, slice item, map value, nested container, `Result[T]` payload, request body) the type is documented as exactly `{type: <type>}` plus `format` when given, inline with no component, instead of `{}`; a pointer field adds `nullable: true`, a `Result[*T]` payload does not. Its Marshaler warning is not raised, and its routes count as typed. `validate` keywords stay dropped (a slice's or map's cardinality and `required` are kept) and `example:` is converted to the stated type, dropped when it has no valid form in it. Path, query and header parameters and JOSE routes are unchanged. It has no effect, with a warning, on a type that is not a Marshaler type, on a generic type, on a plain alias (state it on the aliased type, whose Stated schema the alias uses), on a type with an encode-side method (`MarshalJSON`, `MarshalJSONTo`, `MarshalText`, `AppendText`) outside its value method set, and on a type that encodes as text both ways stated as anything but `string`. An alias that is itself a marshal-method receiver takes its own directive; a defined type over the type and a struct embedding it do not inherit it. Repeated identical lines collapse; lines that differ, in one doc comment or across build-tagged declarations of the type, warn and none applies. |
 
-Every operation keeps its unconditional `400`/`500` responses (plus `401`/`415`
-on JOSE routes); a declared code that is already present is deduplicated
+Every operation keeps its unconditional `400`/`500` responses (plus `413` when it
+has a request body, and `401`/`413`/`415` on JOSE routes); a declared code that is already present is deduplicated
 silently.
 
 ### Inferred error responses
@@ -351,6 +351,12 @@ nested Go module, is not.
   string is not assignable to type main.Scope`) instead of binding; from v0.58.1
   it binds. The binding warning follows the v0.58.1+ binder, so it does not
   warn on such a parameter.
+- The `413` of a route with a request body follows go-bricks v0.73.0+
+  (`BODY_TOO_LARGE`), and a JOSE route's v0.56.0+ (`JOSE_BODY_TOO_LARGE`). It
+  is documented in the route's own error envelope, as every error is, but a
+  request whose `Content-Length` is over `server.bodylimit` is refused before
+  the route is reached, so on a `WithRawResponse()` or JOSE route it gets the
+  standard `ErrorResponse` envelope instead.
 - An inline verb, a `\:` after a path parameter's name (`/orders/:id\:cancel`),
   ends the name and is documented as `/orders/{id}:cancel`, a route of its own
   beside `/orders/{id}`, as go-bricks v0.73.0+ serves it. Earlier versions read
