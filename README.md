@@ -679,6 +679,13 @@ nested Go module, is not.
 - A route registered on a `Group(...)` whose prefix argument is itself
   unresolvable is an Unresolved route too — it is dropped rather than emitted
   at a path missing its prefix.
+- `server.TenantOwnedGroup(r, prefix, policy)` (go-bricks v0.73.0+) opens a
+  group as `Group(...)` does, so everything here about a group's prefix holds
+  for a tenant-owned family's too. Its `TenantPolicy` is not read: the
+  family's operations carry the document's tenant security scheme like any
+  other, though the family resolves the tenant itself and may not read that
+  header, and the statuses its `Authenticate`, `Tenant` and `Deny` steps
+  answer are not documented.
 - A group registrar takes the binding in effect where each route is
   registered: `api = r.Group("/v2")`, `var api = r.Group(...)` or `api = v1`
   (another registrar) in the registrar's own block applies only to the routes

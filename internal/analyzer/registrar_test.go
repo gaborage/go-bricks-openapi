@@ -832,7 +832,7 @@ func TestHiddenDeclarations(t *testing.T) {
 // TestRegistrarPrefixForNonIdentifier pins that a registrar argument that is
 // not an identifier carries no prefix and is not a failure.
 func TestRegistrarPrefixForNonIdentifier(t *testing.T) {
-	prefix, recv := registrarPrefixFor(&ast.SelectorExpr{X: ast.NewIdent("m"), Sel: ast.NewIdent("group")}, bindingView{})
+	prefix, recv := (&routeWalker{a: New("")}).registrarPrefixFor(&ast.SelectorExpr{X: ast.NewIdent("m"), Sel: ast.NewIdent("group")}, bindingView{})
 	assert.Equal(t, registrarPrefix{resolved: true}, prefix)
 	assert.Empty(t, recv)
 }

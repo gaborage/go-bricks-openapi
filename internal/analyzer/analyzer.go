@@ -56,6 +56,11 @@ const (
 	groupMethodName        = "Group"
 	routeRegistrarTypeName = "RouteRegistrar"
 
+	// server.TenantOwnedGroup(registrar, prefix, policy) — a sub-router whose
+	// routes resolve their own tenant (go-bricks v0.73.0, ADR-164). Its prefix
+	// joins as a Group's does.
+	tenantOwnedGroupFuncName = "TenantOwnedGroup"
+
 	// RouteRegistrar.Add(method, path, handler, middleware...) — the raw route
 	// form. go-bricks v0.47 (#638) made it emit a RouteDescriptor so raw routes
 	// are discoverable alongside typed ones; recognized here as a bare route (no
@@ -949,12 +954,16 @@ func (w *routeWalker) recordBindings(n ast.Node, view bindingView) {
 	}
 }
 
-// writtenValue is the registrar binding an assigned expression carries: a
-// Group(...) call's composed prefix, or a known registrar's own binding.
+// writtenValue is the registrar binding an expression carries, assigned or
+// passed as a registrar argument: the composed prefix of a Group(...) or
+// server.TenantOwnedGroup(...) call, or a known registrar's own binding.
 // traced is false for anything else, whose binding is untraced.
 func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value registrarPrefix, traced bool) {
 	if parent, arg, ok := groupCallArg(rhs); ok {
-		return w.groupBinding(parent, arg, view), true
+		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
+	}
+	if parent, arg, ok := w.tenantGroupArgs(rhs); ok {
+		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
 	}
 	if ident, ok := rhs.(*ast.Ident); ok {
 		if known, exists := view.registrar(ident); exists {
@@ -964,24 +973,48 @@ func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value regist
 	return untracedPrefix(), false
 }
 
-// groupBinding is the accumulated prefix of `<parent>.Group(arg)`: the
-// parent's binding in effect at this position plus the resolved argument in
-// go-bricks' canonical prefix form (normalizeGroupPrefix), so the accumulated
-// prefix is canonical and joinRoutePath can join it to a route path. The
-// argument is resolved through the same lexical constant chain as a route
-// path, so a group opened on a function-local constant keeps its prefix. An
-// unresolvable arg (or an unresolved parent) still yields a registrar — with
-// resolved=false, so the routes registered on it fail loudly instead of losing
-// their prefix.
-func (w *routeWalker) groupBinding(parent *ast.Ident, arg ast.Expr, view bindingView) registrarPrefix {
-	// A parent the walk holds no binding for — a closure parameter under a
-	// fresh name, a package-level variable, a local not assigned a registrar —
-	// contributes an empty, resolved prefix. One that shadows a group
-	// registrar is untraced (see bindingView.shadowedRegistrar).
-	inherited := registrarPrefix{resolved: true}
-	if known, exists := view.registrar(parent); exists {
-		inherited = known
+// tenantGroupArgs narrows an expression to
+// `server.TenantOwnedGroup(parent, prefix, policy)`, honoring an aliased
+// server import, and returns the parent registrar and prefix arguments.
+func (w *routeWalker) tenantGroupArgs(expr ast.Expr) (parent, prefix ast.Expr, ok bool) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) < 2 {
+		return nil, nil, false
 	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != tenantOwnedGroupFuncName {
+		return nil, nil, false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || !w.a.aliasContains(w.serverAliases, pkg.Name, frameworkPkgServer) {
+		return nil, nil, false
+	}
+	return call.Args[0], call.Args[1], true
+}
+
+// parentBinding is the binding of the registrar a group is opened on. An
+// identifier the walk holds no binding for — a closure parameter under a fresh
+// name, a package-level variable, a local not assigned a registrar —
+// contributes an empty, resolved prefix. One that shadows a group registrar is
+// untraced (see bindingView.shadowedRegistrar), and so is any other expression
+// writtenValue cannot follow.
+func (w *routeWalker) parentBinding(parent ast.Expr, view bindingView) registrarPrefix {
+	value, traced := w.writtenValue(parent, view)
+	if _, isIdent := parent.(*ast.Ident); isIdent && !traced {
+		return registrarPrefix{resolved: true}
+	}
+	return value
+}
+
+// groupBinding is the accumulated prefix of a group opened on a registrar
+// bound to inherited: that binding plus the resolved argument in go-bricks'
+// canonical prefix form (normalizeGroupPrefix), so the accumulated prefix is
+// canonical and joinRoutePath can join it to a route path. The argument is
+// resolved through the same lexical constant chain as a route path, so a group
+// opened on a function-local constant keeps its prefix. An unresolvable arg (or
+// an unresolved parent) still yields a registrar — with resolved=false, so the
+// routes registered on it fail loudly instead of losing their prefix.
+func (w *routeWalker) groupBinding(inherited registrarPrefix, arg ast.Expr, view bindingView) registrarPrefix {
 	value, resolved := resolvePathExpr(arg, view.scopes, w.constants)
 	return registrarPrefix{
 		path:     inherited.path + normalizeGroupPrefix(value),
@@ -1064,7 +1097,7 @@ func (w *routeWalker) routeFromCall(call *ast.CallExpr, view bindingView) *model
 	}
 
 	// Prepend the group prefix bound to the registrar argument (Args[1]).
-	prefix, recv := registrarPrefixFor(call.Args[1], view)
+	prefix, recv := w.registrarPrefixFor(call.Args[1], view)
 	if !prefix.resolved {
 		w.a.warnUnresolvedGroupPrefix(call.Pos(), "server."+shape.method, recv, prefix)
 		return nil
@@ -1154,20 +1187,22 @@ func addCallPrefix(call *ast.CallExpr, view bindingView) (prefix registrarPrefix
 
 // registrarPrefixFor resolves a route registration's registrar argument to the
 // group prefix in effect at the registration. The prefix is unresolved when the
-// argument names a group whose own prefix is unresolvable or path-dependent:
-// the route must be dropped as an Unresolved route rather than emitted at a
-// wrong path. A non-identifier argument, or an identifier naming no known
-// registrar, carries no prefix and is not a failure.
-func registrarPrefixFor(arg ast.Expr, view bindingView) (prefix registrarPrefix, recv string) {
-	ident, isIdent := arg.(*ast.Ident)
-	if !isIdent {
-		return registrarPrefix{resolved: true}, ""
+// argument names a group, or opens one inline, whose own prefix is unresolvable
+// or path-dependent: the route must be dropped as an Unresolved route rather
+// than emitted at a wrong path. An argument the walk cannot follow to a
+// registrar carries no prefix and is not a failure. recv names the registrar in
+// a diagnostic: the variable, or the call that opens an inline group.
+func (w *routeWalker) registrarPrefixFor(arg ast.Expr, view bindingView) (prefix registrarPrefix, recv string) {
+	switch expr := arg.(type) {
+	case *ast.Ident:
+		recv = expr.Name
+	case *ast.CallExpr:
+		recv = types.ExprString(expr.Fun)
 	}
-	known, exists := view.registrar(ident)
-	if !exists {
-		return registrarPrefix{resolved: true}, ident.Name
+	if known, traced := w.writtenValue(arg, view); traced {
+		return known, recv
 	}
-	return known, ident.Name
+	return registrarPrefix{resolved: true}, recv
 }
 
 // routeFromAddCall builds a bare route from a <registrar>.Add(method, path,
@@ -1411,10 +1446,8 @@ func (w *routeWalker) recurseIntoPackageFunc(funcName string, call *ast.CallExpr
 func (w *routeWalker) seedFromCall(call *ast.CallExpr, idx int, paramName string, view bindingView) prefixMap {
 	seed := prefixMap{}
 	if paramName != "" && idx < len(call.Args) {
-		if argIdent, ok := call.Args[idx].(*ast.Ident); ok {
-			if prefix, known := view.registrar(argIdent); known {
-				seed[paramName] = prefix
-			}
+		if prefix, known := w.writtenValue(call.Args[idx], view); known {
+			seed[paramName] = prefix
 		}
 	}
 	return seed
@@ -1428,11 +1461,7 @@ func (w *routeWalker) seedFromCall(call *ast.CallExpr, idx int, paramName string
 // Calls without a registrar stay silent.
 func (w *routeWalker) warnIfRegistrarPassed(call *ast.CallExpr, target string, view bindingView) {
 	for _, arg := range call.Args {
-		ident, ok := arg.(*ast.Ident)
-		if !ok {
-			continue
-		}
-		if _, known := view.registrar(ident); known {
+		if _, known := w.writtenValue(arg, view); known {
 			w.a.addWarningf("skipping %s(...): it receives a route registrar but its routes could not be resolved (delegate type or method not found)",
 				target)
 			return
