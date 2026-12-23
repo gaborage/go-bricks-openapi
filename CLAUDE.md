@@ -2,25 +2,22 @@
 
 Repo-specific gates and settled invariants for `go-bricks-openapi`. This is a static-analysis tool: it walks `go/ast` over a target project's source and never imports or runs it — anything requiring compiling or executing the target project is out of scope.
 
-## Delegation policy (read first)
+## Delegating to subagents
 
-The session model (Fable) is the orchestrator, not the worker. Fable is the most expensive tier; spend its tokens only on decomposition, judgment calls, synthesis, and talking to the user. Delegate everything else to subagents via the Agent tool, picking the cheapest model that can do the job well:
+Subagents multiply cost and time: each one re-establishes context and re-explores, and you then read its report. Delegate when the payoff clearly exceeds that overhead, and otherwise work directly.
 
-- `model: "opus"` — the default worker tier. Anything requiring real judgment: implementation, debugging, architecture-aware exploration, adversarial review.
-- `model: "sonnet"` — cheap tier for mechanical or low-stakes work: running tests and reporting output, simple greps/lookups with a known target, rote refactors from an exact spec, formatting, screenshot capture, admin chores. If getting it slightly wrong is cheap to catch, use sonnet.
-
-- **Exploration/research**: never read broadly yourself. Spawn `Explore` agents (model: opus) with tightly scoped questions; consume their synthesized reports, not raw files. Trivial "find the file that defines X" lookups can go to sonnet.
-- **Implementation**: for any multi-file change, spawn `general-purpose` agents (model: opus) with exact file paths, the relevant doctrine from this file, and a definition of done (tests to run). Independent changes get parallel agents in one message.
-- **Verification/review**: adversarial review and blast-radius checks go to opus agents. Plain test runs and lint passes go to sonnet agents.
-- Fable itself only edits directly when the change is small (one or two files, already-known locations).
-- **Tripwire (added after Fable did a 5-file change inline, 2026-08-26): before the first Edit/Write, count the files the change will touch. Three or more, or any screenshot/browser-proof chore: stop and spawn agents instead. Inline Fable work is only sequential diagnosis (each command depends on the previous answer) and 1-2 file edits.**
+- **Delegate** large, independent, parallelizable work: a wide multi-file investigation, or separate implementation tracks in unrelated packages. Use one agent where one is enough.
+- **Work directly** on anything you can finish in a handful of tool calls: a few file reads, a handful of edits, a simple search, a test or lint run. The number of files a change touches is not by itself a reason to delegate.
+- **Check your own work in the main loop.** When an independent adversarial review is wanted, such as before opening a PR, use one agent for it.
+- **Pick the model by the work:** `model: "opus"` for implementation, debugging, architecture-aware exploration and adversarial review; `model: "sonnet"` for mechanical work where a slip is cheap to catch.
+- Give an implementation agent a definition of done (tests to run).
 
 Token rules:
 
 - Batch independent agent launches in a single message so they run concurrently.
 - Give agents file paths and constraints up front so they don't rediscover this file's contents; paste the relevant doctrine into the prompt.
 - Never re-read files an agent already summarized; trust the report, spot-check only what you'll edit.
-- Read only the line ranges you need from large files (`docs/core/PROGRESS.md` is 835 lines — read the lessons ledger at the end, not the whole file).
+- Read only the line ranges you need from large files.
 - Don't echo file contents or long diffs back to the user; report conclusions.
 
 ## What must go green
@@ -53,14 +50,14 @@ Token rules:
 - `fmt` (`go fmt ./...`) runs first, so the gate itself rewrites tracked `.go` files.
 - There is no formatting gate in CI — formatting is enforced only by running `make fmt` yourself.
 - `make check` needs `golangci-lint` already installed via `make dev-deps` (version pinned by `GOLANGCI_VERSION`).
-- > **SUPERSEDED (2026-09-06).** On a fresh clone `make check` used to fail at the lint step with "command not found," not a lint finding — `lint` ran a bare `golangci-lint`. `lint` now guards explicitly: with no binary at `$(GOLANGCI)` it fails with "golangci-lint not found at `<path>`. Run 'make dev-deps' to install the pinned version (`GOLANGCI_VERSION`)." before golangci-lint would ever run.
+- With no binary at `$(GOLANGCI)`, as on a fresh clone, `make check` stops at the lint step with "golangci-lint not found at `<path>`. Run 'make dev-deps' to install the pinned version (`GOLANGCI_VERSION`)." That is a missing binary, not a lint finding.
 - `gofmt -l ./cmd ./internal` has a permanent, unfixable hit at `internal/spectest/testdata/raw_add/api.go` (Go tooling skips `testdata/`).
 - Don't use `gofmt -l` as the formatting check because of that permanent hit.
 - `make validate-cli` depends on `build` and leaves a `go-bricks-openapi` binary in the repo root (gitignored).
 - `make clean` runs `go clean -cache -testcache`, which wipes the machine-wide Go build/test cache, not just this repo's.
 - `make sec`'s green exit isn't evidence it ran: gosec silently scans 0 files and exits 0 when given Go import paths.
 - The `sec` target omits CI's scanned-file-count assertion — trust the CI `Security (gosec)` job, not a local `make sec`.
-- gosec walks the filesystem, so `./...` also enters nested modules such as gitignored agent worktrees under `.claude/worktrees`; `make sec` adds `-exclude-dir=.claude` for that (CI never has the directory). The expected scan is 26 files.
+- gosec walks the filesystem, so `./...` also enters nested modules such as gitignored agent worktrees under `.claude/worktrees`; `make sec` adds `-exclude-dir=.claude` for that (CI never has the directory).
 - `GOSEC_VERSION` (Makefile) and ci.yml's `go install …gosec@` are an untagged master pseudo-version, kept identical: every tagged gosec through v2.29.0 depends on `golang.org/x/tools` ≤ v0.49.0, which cannot read Go 1.27 export data (version 5) and fails typechecking. Swap both for the next tagged release.
 - `make validate-spec` (redocly) is deliberately excluded from `check` — it needs `npx` and network.
 - `make validate-spec` runs only on Ubuntu, against one fixture: `internal/spectest/testdata/nested_schema`.
@@ -87,16 +84,16 @@ Token rules:
 
 - `TEST_PACKAGES` in the Makefile filters out `/models`: `go list ./... | grep -vE '/models$'`.
 - CI's Unix leg uses the byte-identical filter, so `make test` and CI's Unix leg agree on which packages run.
-- CI's Windows leg does **not** filter — it runs all 8 packages.
+- CI's Windows leg does **not** filter — it runs every package.
 - A test added under `internal/models` is not run by `make test`, `make check`, or either Unix leg — but runs on Windows, where it can fail alone.
 - `internal/models` is intentionally test-free (structs and trivial accessors, such as `FieldInfo.ResolvedShape`); it reports `[no test files]`.
 - There is zero `t.Parallel()` in `internal/` or `cmd/`, deliberately.
 - `internal/testutil`'s stdout-capture helper swaps the global `os.Stdout`; its doc says not to call it from parallel tests.
 - The Windows leg forgives nothing by design — a pattern-based failure allowlist was deleted on purpose; don't reintroduce one.
-- > **SUPERSEDED (2026-10-10).** `go.mod` used to declare `go 1.25.0`. It now declares `go 1.26.0`, still with no `toolchain` directive, because `github.com/go-openapi/jsonpointer` v1.0.1 (an indirect dependency, imported by kin-openapi; `go.mod` selects v1.0.1 since the PR 62 dependency update, while kin-openapi v0.149.0 itself asks only for v0.22.5) declares `go 1.26.0`. CI's setup-go steps still pin a newer Go. `minGoVersion` in `internal/commands/doctor.go` still says `go1.25`, and its comment, "single-sourced to match go.mod (go 1.25) and the README", has been stale since PR 62. (**SUPERSEDED (2026-10-10):** `minGoVersion` and its comment now say `go1.26`, matching `go.mod`; done in #151.) `doctor` compares it with `runtime.Version()`, the Go that built the binary, which can no longer be below 1.26, so a shipped binary never fails that check. Bumping it changes doctor behavior, a declared SemVer surface (`RELEASING.md`), so it is a separate code change (tracked in #151), not a docs edit.
+- `go.mod` declares `go 1.26.0`, with no `toolchain` directive, because `github.com/go-openapi/jsonpointer` v1.0.1 (an indirect dependency, imported by kin-openapi; `go.mod` selects v1.0.1, while kin-openapi v0.149.0 itself asks only for v0.22.5) declares `go 1.26.0`. CI's setup-go steps pin a newer Go. `minGoVersion` in `internal/commands/doctor.go` matches `go.mod` (`go1.26`). `doctor` compares it with `runtime.Version()`, the Go that built the binary, which can't be below 1.26, so a shipped binary never fails that check. Changing it changes doctor behavior, a declared SemVer surface (`RELEASING.md`), so it is a code change, not a docs edit.
 - Every `actions/setup-go` step in `ci.yml` and `release.yml` requests `go-version: '1.27'` with `check-latest: true`. Without `check-latest`, a runner's cached older patch wins: the v0.4.0 release gate ran on go1.26.8 and failed govulncheck on stdlib vulns fixed in later patches.
 - Go 1.27 needs govulncheck ≥ v1.8.0: v1.1.4 (x/tools v0.29.0) panics `unexpected expr: *ast.KeyValueExpr` building SSA for the linux stdlib, which failed the v0.4.1 release gate. `make vuln` runs only in `release.yml`, never in PR CI, and a macOS run analyzes darwin files and passes — check the CI target with an installed binary: `GOOS=linux GOARCH=amd64 govulncheck ./...` (`go run` with `GOOS` set cross-compiles the tool itself and fails with `exec format error`).
-- > **SUPERSEDED (2026-10-10).** This said the 1.25 floor is intentional. The build floor is now 1.26, set by that dependency's `go` directive rather than chosen. The rule stands: don't rely on language features newer than `go.mod`'s `go` directive.
+- The 1.26 build floor is set by that dependency's `go` directive, not chosen. Don't rely on language features newer than `go.mod`'s `go` directive.
 
 ## Settled invariants — do not "clean these up"
 
@@ -110,15 +107,14 @@ Token rules:
 - `hiddenTagKeys` (`internal/analyzer/tagcheck.go`) warns when a struct tag is malformed enough that `reflect.StructTag`'s own scan stops early, hiding one of the seven keys `lookupStructTag` reads.
 - Because analyzer warnings feed `--strict`, a project with such a tag newly fails `generate --strict` with no artifact — a behavior change, not a bug.
 - The detector reports only when reflect's scan stops early; a mangled key that reflect still parses as a (wrong) key name — e.g. `json:"b";validate:"c"` reads a key literally named `;validate` — is not reported, and no tool in this repo's toolchain catches every such shape.
-- > **SUPERSEDED (2026-10-09).** In `internal/generator/openapi.go`, `referencedSchemaNames` deliberately does not scan non-JOSE request types. Now: it never marks a non-JOSE request's **own** name (that still orphans a component per params-only request type), but `addRequestFieldRefs` marks the `$ref` targets of every request's Fields. For a registered request that is exactly what `addFieldSchemaRefs` marks; for a struct Marshaler request (#111, not in the registry) it is the only marking its struct parameters get, or their `$ref`s dangle. Don't read `addRequestFieldRefs` as a violation of the old rule.
+- In `internal/generator/openapi.go`, `referencedSchemaNames` never marks a non-JOSE request's **own** name, but `addRequestFieldRefs` marks the `$ref` targets of every request's Fields; the two don't conflict. For a registered request that is exactly what `addFieldSchemaRefs` marks; for a struct Marshaler request (#111, not in the registry) it is the only marking its struct parameters get, or their `$ref`s dangle.
 - Marking a non-JOSE request's own name orphans a component for every params-only request type and trips redocly's `no-unused-components`.
 - Don't "optimize" the `schema == nil` check in `generateSchemasFromTypes` into a zero-properties check — it would drop the component and dangle a `requestBody` `$ref`.
 - The `json_excluded_request` golden locks this invariant.
 - The Constraint set (validate tag → OpenAPI keywords) lives only in `internal/generator/constraints.go`; the analyzer stops at the key→value map on `FieldInfo.Constraints`/`ElementConstraints`. `applyValidationConstraints` is the single entry point (collection rules onto the property, `dive` rules onto `Items`).
-- > **SUPERSEDED (2026-11-06).** This said the uint `minimum: 0` pre-stamp in `setBasicTypeAndFormat` is the whole seam and is frozen. Issue 107 widened it in place into the **type-range pre-stamp**: `minimum: 0` on every unsigned width, plus inclusive `minimum`/`maximum` on the widths narrower than their emitted format (`int8`, `int16`, `uint8`/`byte`, `uint16`, `uint32`; table `narrowIntRanges` in `internal/generator/openapi.go`). `int32`/`rune`, `int`/`int64` and `uint`/`uint64` gain nothing; kind-only scalars stay type-only. The rule below still holds for every stamped keyword, and an explicit bound wins even when looser than the type's range (`uint16 max=70000` → `maximum: 70000`; no clamp, no warning). #54's fold into the constraint module remains rejected — the constraint module knows nothing about type ranges.
+- `setBasicTypeAndFormat` applies the **type-range pre-stamp**: `minimum: 0` on every unsigned width, plus inclusive `minimum`/`maximum` on the widths narrower than their emitted format (`int8`, `int16`, `uint8`/`byte`, `uint16`, `uint32`; table `narrowIntRanges` in `internal/generator/openapi.go`). `int32`/`rune` and `int`/`int64` get no bounds, `uint`/`uint64` get only `minimum: 0`, and kind-only scalars stay type-only. An explicit bound wins even when looser than the type's range (`uint16 max=70000` → `maximum: 70000`; no clamp, no warning). The constraint module knows nothing about type ranges. The rule below holds for every stamped keyword.
 - `applyTo` writes only the keywords the tag set — the type-range pre-stamp in `setBasicTypeAndFormat` depends on surviving an empty set and being overwritten only by an explicit bound, keyword by keyword (`int8 lt=50` keeps `minimum: -128`). Folding that pre-stamp into the constraint module was rejected in #54 (closed wontfix, 2026-09-08). `applyValidationConstraints` skips element rules when `Items.Ref != ""` — a `$ref` item takes no keywords. Both are test-pinned; neither guard is redundant.
-- > **SUPERSEDED (2026-10-11).** This said `example:` coercion runs in exactly one place, the thin `fieldInfoToProperty` wrapper, which calls `applyExample` after `buildFieldProperty` resolves the property's type. Now that place is the free function `fieldProperty`, which calls `applyExample` after `bareFieldProperty` resolves the property's type; the `fieldInfoToProperty` method is a one-line wrapper over `fieldProperty`. The logic moved out of the methods because an anonymous struct's inline object (issue 118) builds its fields' properties from `setTypeAndFormat`, which is free: `objectProperties` serves a component (`typeInfoToSchema`) and an inline object alike. Still exactly one place.
-- > **SUPERSEDED (2026-10-11).** This said `buildFieldProperty` itself must not stamp examples. That method was deleted once no production code called it; the rule now binds `bareFieldProperty` (next bullet).
+- `example:` coercion runs in exactly one place: the free function `fieldProperty`, which calls `applyExample` after `bareFieldProperty` resolves the property's type. The `fieldInfoToProperty` method is a one-line wrapper over `fieldProperty`. The logic lives in free functions because an anonymous struct's inline object (issue 118) builds its fields' properties from `setTypeAndFormat`, which is free: `objectProperties` serves a component (`typeInfoToSchema`) and an inline object alike.
 - `bareFieldProperty` itself must not stamp examples: it resolves the property's type for `fieldProperty`, the one place example coercion runs.
 - An `example:` with no valid representation in its declared type is dropped silently — no warning, no `--strict` failure.
 - This is deliberate: a missing example costs one hint, an ill-typed one would make the whole document invalid.
@@ -131,13 +127,13 @@ Token rules:
 
 - `unused` is enabled even though `.golangci.yml` never names it: no `linters.default` key is set, so golangci-lint v2's `standard` set applies on top of the explicit `enable:` list.
 - `gocritic` runs with all five tag groups on (`diagnostic`, `experimental`, `opinionated`, `performance`, `style`), far stricter than its default.
-- > **SUPERSEDED (2026-10-10).** This said `revive` runs at `confidence: 0`, so every rule at any confidence fires. It doesn't. In golangci-lint v2.14.0, `getConfig` (`pkg/golinters/revive/revive.go`) treats a revive section equal to the zero value as unconfigured, and `.golangci.yml`'s only revive setting, `confidence: 0`, is the zero value; so it uses revive's `Default()` config (`config/config.go` in revive v1.17.0): its 23 default rules at `DefaultConfidence` 0.8, and failures below 0.8 are dropped. Even in a non-empty section, `normalizeConfig` raises a `confidence` of 0 to 0.8. A non-zero `confidence` alone makes the section non-empty, and revive then runs only the rules it lists, none here, unless it also sets `enable-default-rules` or `enable-all-rules`.
+- `revive` does not run at `confidence: 0`, despite `.golangci.yml`. In golangci-lint v2.14.0, `getConfig` (`pkg/golinters/revive/revive.go`) treats a revive section equal to the zero value as unconfigured, and `.golangci.yml`'s only revive setting, `confidence: 0`, is the zero value; so it uses revive's `Default()` config (`config/config.go` in revive v1.17.0): its 23 default rules at `DefaultConfidence` 0.8, and failures below 0.8 are dropped. Even in a non-empty section, `normalizeConfig` raises a `confidence` of 0 to 0.8. A non-zero `confidence` alone makes the section non-empty, and revive then runs only the rules it lists, none here, unless it also sets `enable-default-rules` or `enable-all-rules`.
 - `lll` is at 215, not the 120 default.
 - Test files are linted, but `gocyclo`, `gosec`, `goconst`, `dupl`, `errcheck`, and `govet` are excluded on `_test.go`.
 - The golangci-lint pin lives in two places that must move together: the `GOLANGCI_VERSION` variable in `Makefile`, and the `golangci-lint-action` `version:` key in `ci.yml`.
 - The pin is v2.14.0, the first release on `golang.org/x/tools` v0.50.0. Every earlier version (v2.12.2 through v2.13.2) fails `typecheck` on the standard library under Go 1.27.2 with "export data version 5 is greater than maximum supported version 4".
 - A newer local golangci-lint can pass where the pinned one fails: PR #55 was clean under a local v2.13.2 while CI's pinned v2.12.2 flagged `goconst` (its occurrence counting differs and includes `_test.go` files) — the incident that motivated the guard below.
-- > **SUPERSEDED (2026-09-06).** `make lint` used to run bare `golangci-lint`, so a Homebrew install earlier on `PATH` shadowed the `make dev-deps` pin silently, and the workaround was `PATH="$HOME/go/bin:$PATH" make lint`. `lint` and `dev-deps` now both resolve the binary through the `GOLANGCI` Makefile variable, which lives under `GOBIN_DIR`: `go env GOBIN` when set, otherwise the first non-empty `GOPATH` entry plus `/bin`, the same rule `go install` uses (`dev-deps` installs there via `GOBIN`; both targets are Unix-only, CI lints Windows through the action directly), and `lint` fails loudly before running golangci-lint if the binary is missing, or if its `--version` output doesn't contain `version <N>` followed by a space (where `<N>` is `GOLANGCI_VERSION` with its leading `v` stripped) — naming `make dev-deps` and, on a mismatch, both the expected and found versions. PATH shadowing can no longer affect `make lint`; the old workaround is unnecessary.
+- `make lint` and `make dev-deps` both resolve golangci-lint through the `GOLANGCI` Makefile variable, which lives under `GOBIN_DIR`: `go env GOBIN` when set, otherwise the first non-empty `GOPATH` entry plus `/bin`, the same rule `go install` uses (`dev-deps` installs there via `GOBIN`; both targets are Unix-only). A Homebrew install earlier on `PATH` can't shadow the pin, so no `PATH` prefix is needed. `lint` fails before running golangci-lint if the binary is missing, or if its `--version` output doesn't contain `version <N>` followed by a space (`<N>` is `GOLANGCI_VERSION` without its leading `v`); the error names `make dev-deps` and, on a mismatch, both versions.
 - `goconst` counts occurrences across the whole package including `_test.go` files (it only suppresses *findings* there), so moving a file into a package can push existing literals over the threshold with no new code — PR #58 hit 18 such findings from a pure relocation.
 
 ## Commits & releases
@@ -162,13 +158,13 @@ Token rules:
 - So in a commit message, give a reference line only to issues it closes, refer to any other issue or PR without the hash (`issue 116`, `PR 129`), and read a Release PR's body for `closes [#N]` before merging it.
 - `make release` requires `VERSION` on the command line (`make release VERSION=v0.3.0`); it rejects it from the environment.
 - `scripts/release.sh` hard-refuses anything but strict pre-1.0 `v0.MINOR.PATCH`.
-- `RELEASING.md` describes a `v*` tag-protection ruleset as required and as the enforcing control — but no such ruleset currently exists.
+- `RELEASING.md` recommends a `v*` tag-protection ruleset — but no such ruleset currently exists.
 - The only repository ruleset targets `branch`, not `tag`.
 - Until that gap is closed, the in-job signature and ancestry checks in `release.yml` are the only control actually in place — don't assume otherwise.
 
 ## Doc rot
 
-Stale design docs here are not deleted — they get a `> **SUPERSEDED (date).**` banner naming the authoritative source (see `docs/superpowers/specs/`). Apply the same convention to this file if it goes stale: supersede in place, don't delete.
+Stale design docs here are not deleted — they get a `> **SUPERSEDED (date).**` banner naming the authoritative source (see `docs/superpowers/specs/`). This file loads in every session, so when a line here goes stale, rewrite it to the current rule; git history keeps the old one.
 
 See README's "Known limitations" section for the analyzer's known gaps — those are decided tradeoffs, not bugs to fix.
 
