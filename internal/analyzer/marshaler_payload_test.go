@@ -230,6 +230,7 @@ func TestMarshalerRequestEdgeRows(t *testing.T) {
 		fmt.Sprintf(marshalerPayloadWarning, "[]JoseResp", "JoseResp", methodMarshalJSON),
 		fmt.Sprintf(marshalerRequestWarning, "JoseParams", "JoseParams", methodUnmarshalJSON),
 		fmt.Sprintf(unbindableParamWarning, "F", filepath.FromSlash("mod/module.go")+":45:2", paramTypeQuery, "f", mtFilter, reasonStruct),
+		fmt.Sprintf(reachedParamWarning, "F.A", "CmdBody", filepath.FromSlash("mod/module.go")+":39:2", paramTypeQuery, "a", goTypeString, reasonNested),
 		fmt.Sprintf(unbindableParamWarning, "E", filepath.FromSlash("mod/module.go")+":46:2", paramTypeQuery, "e", mtEmpty, reasonStruct),
 		fmt.Sprintf(marshalerRequestWarning, "CmdBody", "CmdBody", methodUnmarshalJSON),
 	}, a.warnings)

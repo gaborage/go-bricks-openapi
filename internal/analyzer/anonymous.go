@@ -293,7 +293,7 @@ func (a *ProjectAnalyzer) anonymousRequest(lit *ast.StructType, written string, 
 // struct (Box[struct{ X int }], ADR 0003).
 func (a *ProjectAnalyzer) inlineRequest(site structSite, written string) *models.TypeInfo {
 	lit, astFile, filePath := site.st, site.file, site.path
-	a.warnUnbindableSite(site)
+	a.warnUnbindableSite(site, written)
 	ti := &models.TypeInfo{JOSE: hasJOSETag(lit)}
 	c := newResolveCtx(astFile, filePath, false)
 	c.env = site.env

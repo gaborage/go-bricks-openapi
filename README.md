@@ -340,9 +340,22 @@ nested Go module, is not.
   whatever it is made of. A parameter whose type is not resolved (an
   out-of-module type outside the well-known table, a generic instantiation)
   keeps its own warning and gets no binding warning, and `UnmarshalText`
-  promoted from such a type is not seen, so its embedding struct warns. Only
-  the request type's own fields are checked, an embedded non-struct type with
-  a parameter tag (``uuid.UUID `query:"id"` ``) included.
+  promoted from such a type is not seen, so its embedding struct warns.
+- Only a top-level field of the request type, or one promoted from an embedded
+  struct, is a parameter. go-bricks v0.73.0+ also refuses to start a service
+  whose request type carries a `param`, `query` or `header` tag it would never
+  bind, and each such tag is a warning: on a field of a nested struct, reached
+  through a slice, array or map element or a `json:"-"` field too; on an
+  unexported field; on an embedded struct (``Paging `query:"p"` ``) with no
+  `UnmarshalText`; on a field promoted through an embedded pointer to an
+  unexported type (`*paging`); and on a promoted field that another field of
+  the same Go name hides. The warning names the request type and the Go path
+  (`Filter[].Limit`). A field gets one warning however many request types
+  reach it, so fixing one may show another. Tags inside a type the analyzer
+  cannot read are not seen. Before v0.73.0 go-bricks started, and bound
+  neither such a field nor a parameter promoted from an embedded struct on
+  every request: a value embed's query parameter, for example, bound on a
+  `GET` sent with `Content-Type: application/json` and was empty without it. A promoted parameter is documented whatever the version.
 - The binding warning follows the v0.73.0+ binder, so on earlier versions it
   does not warn on a parameter that binds only through `UnmarshalText`
   (`uuid.UUID`), which they answer 400 to.
