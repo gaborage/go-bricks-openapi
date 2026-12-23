@@ -71,8 +71,9 @@ func keyAt(name string, at token.Pos, scopes constScopes) declKey {
 }
 
 // groupCallArg narrows an expression to `<parent>.Group(arg)`, returning the
-// parent registrar identifier and the unresolved prefix argument.
-func groupCallArg(expr ast.Expr) (parent *ast.Ident, arg ast.Expr, ok bool) {
+// parent expression and the unresolved prefix argument. Whether the parent is
+// a registrar is the caller's to judge.
+func groupCallArg(expr ast.Expr) (parent, arg ast.Expr, ok bool) {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
 		return nil, nil, false
@@ -81,11 +82,7 @@ func groupCallArg(expr ast.Expr) (parent *ast.Ident, arg ast.Expr, ok bool) {
 	if !ok || sel.Sel.Name != groupMethodName || len(call.Args) < 1 {
 		return nil, nil, false
 	}
-	parent, ok = sel.X.(*ast.Ident)
-	if !ok {
-		return nil, nil, false
-	}
-	return parent, call.Args[0], true
+	return ast.Unparen(sel.X), call.Args[0], true
 }
 
 // bindingWrite is one variable a statement writes, with the expression it

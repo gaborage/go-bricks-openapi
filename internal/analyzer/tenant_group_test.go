@@ -63,6 +63,34 @@ func TestTenantOwnedGroupPrefix(t *testing.T) {
 			wantPaths: []string{"/partner/x"},
 		},
 		{
+			name: "chained and parenthesized groups",
+			body: `server.GET(hr, r.Group("/a").Group("/b"), "/chain", m.h)
+	adm := server.TenantOwnedGroup(r, "/fam", server.TenantPolicy{}).Group("/admin")
+	server.GET(hr, adm, "/x", m.h)
+	server.GET(hr, (server.TenantOwnedGroup((r), "/paren", server.TenantPolicy{})), "/y", m.h)`,
+			wantPaths: []string{"/a/b/chain", "/fam/admin/x", "/paren/y"},
+		},
+		{
+			name: "raw Add on an inline group",
+			body: `server.TenantOwnedGroup(r, "/fam", server.TenantPolicy{}).Add("GET", "/raw", m.raw)
+	r.Group("/g").Group("/h").Add("GET", "/raw", m.raw)
+	set.Group("/no").Add("GET", "/raw", m.raw)`,
+			wantPaths: []string{"/fam/raw", "/g/h/raw"},
+		},
+		{
+			name: "raw Add on an inline group with an unresolvable prefix",
+			body: `r.Group(m.prefix()).Add("GET", "/raw", m.raw)`,
+			wantUnresolved: []string{
+				`group prefix on registrar "r.Group" is not a string literal or a resolvable constant`,
+			},
+		},
+		{
+			name: "Group method of something else",
+			body: `rows := m.db().Group("/no")
+	server.GET(hr, rows, "/x", m.h)`,
+			wantPaths: []string{"/x"},
+		},
+		{
 			name: "unresolvable prefixes",
 			body: `fam := server.TenantOwnedGroup(r, m.prefix(), server.TenantPolicy{})
 	server.GET(hr, fam, "/x", m.h)
@@ -112,6 +140,21 @@ func TestTenantOwnedGroupPassedToUnfollowedCall(t *testing.T) {
 	a, routes := analyzeSingleModule(t, scopedModuleSrc("",
 		`registerElsewhere(hr, server.TenantOwnedGroup(r, "/partner", server.TenantPolicy{}))`))
 	assert.Empty(t, routes)
+	require.Len(t, a.Warnings(), 1)
+	assert.Contains(t, a.Warnings()[0], "skipping registerElsewhere(...): it receives a route registrar")
+}
+
+// TestGroupCallThatIsNoRegistrar pins that a Group(...) argument counts as a
+// passed registrar only when it is opened on one: slog.Group("http") handed to
+// a call the walk cannot follow raises nothing, and an inline group does.
+func TestGroupCallThatIsNoRegistrar(t *testing.T) {
+	a, _ := analyzeSingleModule(t, scopedModuleSrc("", `m.log.Info("registering", slog.Group("http", "n", 1))
+	logAttr(slog.Group("http"))
+	m.log.Info("registering", slog.Group("http").Group("x"))
+	server.GET(hr, r, "/x", m.h)`))
+	assert.Empty(t, a.Warnings())
+
+	a, _ = analyzeSingleModule(t, scopedModuleSrc("", `registerElsewhere(hr, r.Group("/a").Group("/b"))`))
 	require.Len(t, a.Warnings(), 1)
 	assert.Contains(t, a.Warnings()[0], "skipping registerElsewhere(...): it receives a route registrar")
 }

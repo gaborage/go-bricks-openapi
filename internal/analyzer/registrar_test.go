@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -718,7 +719,8 @@ func TestGroupCallArg(t *testing.T) {
 		{expr: `group("/a")`},
 		{expr: `r.Other("/a")`},
 		{expr: `r.Group()`},
-		{expr: `m.r.Group("/a")`},
+		{expr: `m.r.Group("/a")`, wantParent: "m.r", wantOK: true},
+		{expr: `(r).Group("/a")`, wantParent: "r", wantOK: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.expr, func(t *testing.T) {
@@ -730,7 +732,7 @@ func TestGroupCallArg(t *testing.T) {
 			if !tt.wantOK {
 				return
 			}
-			assert.Equal(t, tt.wantParent, parent.Name)
+			assert.Equal(t, tt.wantParent, types.ExprString(parent))
 			assert.NotNil(t, arg)
 		})
 	}

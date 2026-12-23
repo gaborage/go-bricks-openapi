@@ -567,6 +567,10 @@ type Amount struct{ P Part }
 
 func (a *Amount) UnmarshalText(b []byte) error { return nil }
 
+type Decs []decimal.Decimal
+
+func (d *Decs) UnmarshalText(b []byte) error { return nil }
+
 type GReq[T any] struct {
 	V T ` + "`query:\"v\"`" + `
 }
@@ -576,19 +580,20 @@ type Req struct {
 	A *Amount    ` + "`param:\"a\"`" + `
 	B big.Int    ` + "`query:\"b\"`" + `
 	U *uuid.UUID ` + "`query:\"u\"`" + `
+	D Decs       ` + "`param:\"d\"`" + `
 }
 
 func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
 func (m *Module) g(req GReq[Amount], ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
 
 func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
-	server.GET(hr, r, "/a/:a", m.a)
+	server.GET(hr, r, "/a/:a/:d", m.a)
 	server.GET(hr, r, "/g", m.g)
 }
 `
 	a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": bindModuleHead + decls})
 	assert.Empty(t, a.Warnings())
-	assert.Equal(t, map[string]string{"J": goTypeString, "A": goTypeString, "B": "*big.Int", "U": "*uuid.UUID"}, renders(t, a.typeRegistry["Req"]))
+	assert.Equal(t, map[string]string{"J": goTypeString, "A": goTypeString, "B": "*big.Int", "U": "*uuid.UUID", "D": goTypeString}, renders(t, a.typeRegistry["Req"]))
 	for name, ti := range a.typeRegistry {
 		assert.NotContains(t, []string{"Joined", "Part", "Amount"}, name)
 		if strings.HasPrefix(name, "GReq") {

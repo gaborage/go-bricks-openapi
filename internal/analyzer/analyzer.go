@@ -956,10 +956,13 @@ func (w *routeWalker) recordBindings(n ast.Node, view bindingView) {
 
 // writtenValue is the registrar binding an expression carries, assigned or
 // passed as a registrar argument: the composed prefix of a Group(...) or
-// server.TenantOwnedGroup(...) call, or a known registrar's own binding.
-// traced is false for anything else, whose binding is untraced.
+// server.TenantOwnedGroup(...) call, or a known registrar's own binding,
+// parenthesized or not. A Group call counts on any variable, or on another
+// such call (r.Group("/a").Group("/b")). traced is false for anything else,
+// whose binding is untraced.
 func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value registrarPrefix, traced bool) {
-	if parent, arg, ok := groupCallArg(rhs); ok {
+	rhs = ast.Unparen(rhs)
+	if parent, arg, ok := groupCallArg(rhs); ok && w.opensGroup(parent) {
 		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
 	}
 	if parent, arg, ok := w.tenantGroupArgs(rhs); ok {
@@ -971,6 +974,51 @@ func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value regist
 		}
 	}
 	return untracedPrefix(), false
+}
+
+// opensGroup reports whether a Group call on parent is read as opening a
+// group: parent is a variable, or itself opens one. A Group method on any
+// other expression (db.Model(x).Group("a")) is not a registrar's.
+func (w *routeWalker) opensGroup(parent ast.Expr) bool {
+	if _, isIdent := parent.(*ast.Ident); isIdent {
+		return true
+	}
+	if _, _, ok := w.tenantGroupArgs(parent); ok {
+		return true
+	}
+	outer, _, ok := groupCallArg(parent)
+	return ok && w.opensGroup(outer)
+}
+
+// isRegistrar reports whether expr is surely a registrar: a known one, a
+// server.TenantOwnedGroup(...) call, or a Group(...) call on either.
+// writtenValue also reads a Group call on a variable the walk holds no
+// binding for, which is right where a registrar is expected and wrong
+// anywhere else: slog.Group("http") is no registrar.
+func (w *routeWalker) isRegistrar(expr ast.Expr, view bindingView) bool {
+	expr = ast.Unparen(expr)
+	if ident, ok := expr.(*ast.Ident); ok {
+		_, known := view.registrar(ident)
+		return known
+	}
+	if _, _, ok := w.tenantGroupArgs(expr); ok {
+		return true
+	}
+	parent, _, ok := groupCallArg(expr)
+	return ok && w.isRegistrar(parent, view)
+}
+
+// registrarName names a registrar expression in a diagnostic: the variable,
+// or the call that opens an inline group.
+func registrarName(expr ast.Expr) string {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.CallExpr:
+		return types.ExprString(e.Fun)
+	default:
+		return ""
+	}
 }
 
 // tenantGroupArgs narrows an expression to
@@ -1000,7 +1048,7 @@ func (w *routeWalker) tenantGroupArgs(expr ast.Expr) (parent, prefix ast.Expr, o
 // writtenValue cannot follow.
 func (w *routeWalker) parentBinding(parent ast.Expr, view bindingView) registrarPrefix {
 	value, traced := w.writtenValue(parent, view)
-	if _, isIdent := parent.(*ast.Ident); isIdent && !traced {
+	if _, isIdent := ast.Unparen(parent).(*ast.Ident); isIdent && !traced {
 		return registrarPrefix{resolved: true}
 	}
 	return value
@@ -1163,26 +1211,17 @@ func (w *routeWalker) delegateSite(call *ast.CallExpr) string {
 }
 
 // addCallPrefix resolves a <registrar>.Add(...) call to its known group prefix.
-// It returns ok=false (silently) unless the call is `<ident>.Add(...)` and the
-// receiver ident is a known registrar at the call's position (the comma-ok
-// membership check is the registrar discriminator: a plain lookup returns "" for
-// both a prefix-less root registrar and an unrelated .Add on a map/slice/other
-// var, so only membership tells them apart). recv is the receiver var name, used
-// for warning text on a recognized-but-malformed registrar route.
-func addCallPrefix(call *ast.CallExpr, view bindingView) (prefix registrarPrefix, recv string, ok bool) {
+// It returns ok=false (silently) unless the receiver is surely a registrar at
+// the call's position (isRegistrar), a variable or a group opened inline: any
+// other .Add is a map's, a slice wrapper's or a WaitGroup's. recv names the
+// receiver (registrarName) in a warning on a malformed registrar route.
+func (w *routeWalker) addCallPrefix(call *ast.CallExpr, view bindingView) (prefix registrarPrefix, recv string, ok bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != addMethodName {
+	if !ok || sel.Sel.Name != addMethodName || !w.isRegistrar(sel.X, view) {
 		return registrarPrefix{}, "", false
 	}
-	ident, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return registrarPrefix{}, "", false
-	}
-	prefix, ok = view.registrar(ident)
-	if !ok {
-		return registrarPrefix{}, "", false
-	}
-	return prefix, ident.Name, true
+	prefix, _ = w.writtenValue(sel.X, view)
+	return prefix, registrarName(sel.X), true
 }
 
 // registrarPrefixFor resolves a route registration's registrar argument to the
@@ -1193,12 +1232,7 @@ func addCallPrefix(call *ast.CallExpr, view bindingView) (prefix registrarPrefix
 // registrar carries no prefix and is not a failure. recv names the registrar in
 // a diagnostic: the variable, or the call that opens an inline group.
 func (w *routeWalker) registrarPrefixFor(arg ast.Expr, view bindingView) (prefix registrarPrefix, recv string) {
-	switch expr := arg.(type) {
-	case *ast.Ident:
-		recv = expr.Name
-	case *ast.CallExpr:
-		recv = types.ExprString(expr.Fun)
-	}
+	recv = registrarName(arg)
 	if known, traced := w.writtenValue(arg, view); traced {
 		return known, recv
 	}
@@ -1212,7 +1246,7 @@ func (w *routeWalker) registrarPrefixFor(arg ast.Expr, view bindingView) (prefix
 // so the emitted route has nil Request/Response — a bare route, matching what
 // the framework records in its RouteDescriptor at runtime.
 func (w *routeWalker) routeFromAddCall(call *ast.CallExpr, view bindingView) *models.Route {
-	group, recv, ok := addCallPrefix(call, view)
+	group, recv, ok := w.addCallPrefix(call, view)
 	if !ok {
 		return nil
 	}
@@ -1461,7 +1495,7 @@ func (w *routeWalker) seedFromCall(call *ast.CallExpr, idx int, paramName string
 // Calls without a registrar stay silent.
 func (w *routeWalker) warnIfRegistrarPassed(call *ast.CallExpr, target string, view bindingView) {
 	for _, arg := range call.Args {
-		if _, known := w.writtenValue(arg, view); known {
+		if w.isRegistrar(arg, view) {
 			w.a.addWarningf("skipping %s(...): it receives a route registrar but its routes could not be resolved (delegate type or method not found)",
 				target)
 			return
