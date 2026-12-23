@@ -22,6 +22,12 @@ type Mid struct { *Deep }
 type Box[T any] struct { V T ` + "`query:\"v\"`" + ` }
 type Wrap[T any] struct { In T ` + "`json:\"in\"`" + ` }
 type List[T any] []T
+type sealed struct { Deep }
+type Limits []struct { Limit int }
+type T struct { Limit int ` + "`query:\"limit\"`" + ` }
+type Ts []T
+type GenT[T any] struct { V T }
+type GenTs[T any] struct { V Ts }
 type Rec struct { Next *Rec; ID string }
 type RecTag struct { Next *RecTag; ID string ` + "`query:\"id\"`" + ` }
 type RecEmbed struct { *RecEmbed; ID string ` + "`query:\"id\"`" + ` }
@@ -88,11 +94,16 @@ func TestParamTagWalk(t *testing.T) {
 		{"recursive embed", "RecEmbed", "", ""},
 		{"map key is not reached", "F map[Page]string", "", ""},
 		{"func is not reached", "F func(Page)", "", ""},
+		{"embedded slice's elements hide nothing", "Page\nLimits", "", ""},
+		{"type parameter named like a type", "F GenT[int]", "", ""},
 		{"empty tag", "f int `query:\"\"`", "", ""},
 
 		{"unexported pointer embed", "*page", "page.Limit", reasonUnexportedEmbed},
 		{"unexported alias of a pointer embed", "pa", "pa.Limit", reasonUnexportedEmbed},
 		{"unexported pointer embed of another package", "other.HiddenPtr", "HiddenPtr.hidden.Q", reasonUnexportedEmbed},
+		{"embeds below an unexported pointer embed", "*sealed", "sealed.Deep.Page.Limit", reasonUnexportedEmbed},
+		{"type named like the enclosing type parameter", "F GenTs[int]", "F.V[].Limit", reasonNested},
+		{"second instantiation of one generic type", "A Wrap[int]\nB Wrap[Page]", "B.In.Limit", reasonNested},
 		{"tagged struct embed", "Plain " + q, "Plain", reasonStruct},
 		{"promoted unbindable type", "BadPage", "BadPage.Size", reasonSliceElem},
 		{"promoted type argument", "Box[[]int]", "Box.V", reasonSliceElem},
