@@ -431,7 +431,8 @@ nested Go module, is not.
   documented from the underlying type, but keeps what an underlying struct's
   embedded fields promote. A path, query or header parameter of such a type
   keeps the underlying type's schema when go-bricks binds it by kind, is a
-  string when it binds through `UnmarshalText`, and otherwise warns (see the
+  string when it binds through `UnmarshalText` (with no `validate` keyword,
+  whose rules apply to the decoded value), and otherwise warns (see the
   binding rule above). A slice of a byte-sized
   type that only decodes through such a method stays a base64 string.
   Pointer-receiver-only methods count in every position, although

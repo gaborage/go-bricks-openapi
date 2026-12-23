@@ -206,20 +206,15 @@ func (a *ProjectAnalyzer) methodsInFile(file *ast.File, name string, m marshaler
 
 // visitMarshalerMethods calls visit for every method of name (receiver name
 // or *name) declared in file under one of the seven names, with whether its
-// signature is exact and whether its receiver is the pointer. The file's
-// imports are resolved once, and only when a candidate appears.
+// signature is exact and whether its receiver is the pointer.
 func (a *ProjectAnalyzer) visitMarshalerMethods(file *ast.File, name string, visit func(method string, exact, ptr bool)) {
-	var imports map[string]string
 	for _, decl := range file.Decls {
 		fd, sig := a.marshalerCandidate(decl, name)
 		if fd == nil {
 			continue
 		}
-		if imports == nil {
-			imports = a.fileImports(file)
-		}
 		_, ptr := ast.Unparen(fd.Recv.List[0].Type).(*ast.StarExpr)
-		visit(fd.Name.Name, matchMarshalerSignature(fd, sig, imports), ptr)
+		visit(fd.Name.Name, a.exactSignature(fd, sig, file), ptr)
 	}
 }
 
@@ -254,6 +249,27 @@ func (m marshalerMethods) with(method string, ptrOnly bool) marshalerMethods {
 		m.ptr |= sig.bit
 	}
 	return m
+}
+
+// exactSignature reports whether fd, declared in file, has sig's signature
+// (matchMarshalerSignature) in Go's own byte and error: a package that
+// declares a type of one of those names means that type by it.
+func (a *ProjectAnalyzer) exactSignature(fd *ast.FuncDecl, sig methodSignature, file *ast.File) bool {
+	if !matchMarshalerSignature(fd, sig, a.fileImports(file)) {
+		return false
+	}
+	path := a.fileSet.Position(file.Pos()).Filename
+	for _, t := range append(fieldTypes(fd.Type.Params), fieldTypes(fd.Type.Results)...) {
+		if arr, ok := t.(*ast.ArrayType); ok {
+			t = arr.Elt
+		}
+		if id, ok := t.(*ast.Ident); ok {
+			if _, _, _, shadowed := a.resolveLocalTypeSpec(file, path, id.Name); shadowed {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // matchMarshalerSignature reports whether fd's parameters and results are

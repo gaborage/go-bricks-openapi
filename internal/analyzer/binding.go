@@ -252,15 +252,16 @@ func (ms methodSet) bindsText() bool {
 // whose type resolved to r: a well-known type keeps its leaf, which the
 // generator types from its table, one of math/big's three taken behind a
 // pointer, where that table types it (pointerOnlyWellKnownLeaf). Any other is
-// a string, since the wire carries the method's text whatever the type is made
-// of.
+// a text leaf, a string that takes no validate keyword: the wire carries the
+// method's text, while the rules apply to the value decoded from it (max=2 on
+// a []string counts elements, not characters).
 func textParamShape(r models.TypeShape) models.TypeShape {
 	leaf := r
 	for leaf.Kind == models.ShapePointer && leaf.Elem != nil {
 		leaf = *leaf.Elem
 	}
 	if leaf.Kind != models.ShapeNamed || !models.WellKnownTypeNames[leaf.Name] {
-		return models.TypeShape{Kind: models.ShapePrimitive, Name: goTypeString}
+		return models.TypeShape{Kind: models.ShapeText}
 	}
 	m, _ := wellKnownMethodSet(leaf.Name, leaf.Name).marshaler(leaf.Name)
 	if r.Kind == models.ShapeNamed && m.ptrEncode() != "" {

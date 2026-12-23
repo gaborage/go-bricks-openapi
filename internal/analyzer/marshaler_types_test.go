@@ -659,7 +659,7 @@ func TestMarshalerTypeParamsByKind(t *testing.T) {
 	got := renders(t, a.typeRegistry["Params"])
 	assert.Equal(t, "int", got["Level"])
 	assert.Equal(t, "int", got["HLevel"])
-	assert.Equal(t, goTypeString, got["M"])
+	assert.Equal(t, "text:", got["M"])
 	assert.NotContains(t, a.typeRegistry, mtMoneyT)
 	assert.Empty(t, a.warnings)
 }

@@ -593,11 +593,44 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 `
 	a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": bindModuleHead + decls})
 	assert.Empty(t, a.Warnings())
-	assert.Equal(t, map[string]string{"J": goTypeString, "A": goTypeString, "B": "*big.Int", "U": "*uuid.UUID", "D": goTypeString}, renders(t, a.typeRegistry["Req"]))
+	assert.Equal(t, map[string]string{"J": "text:", "A": "text:", "B": "*big.Int", "U": "*uuid.UUID", "D": "text:"}, renders(t, a.typeRegistry["Req"]))
 	for name, ti := range a.typeRegistry {
 		assert.NotContains(t, []string{"Joined", "Part", "Amount"}, name)
 		if strings.HasPrefix(name, "GReq") {
-			assert.Equal(t, map[string]string{"V": goTypeString}, renders(t, ti))
+			assert.Equal(t, map[string]string{"V": "text:"}, renders(t, ti))
 		}
+	}
+}
+
+// TestTextParamShadowedBuiltins pins that a method counts as UnmarshalText
+// only in Go's own byte and error: in a package declaring a type of either
+// name the signature is another one, so the parameter cannot bind.
+func TestTextParamShadowedBuiltins(t *testing.T) {
+	for _, decl := range []string{"", "type byte uint16", "type error interface{ Code() int }"} {
+		a, _ := analyzeProjectRoutes(t, map[string]string{
+			"go.mod":       resolveGoMod,
+			"mod/types.go": "package mod\n\n" + decl + "\n",
+			"mod/module.go": resolveModuleHead + `
+type Bad struct{ N int }
+
+func (b *Bad) UnmarshalText(p []byte) error { return nil }
+
+type Req struct {
+	B Bad ` + "`query:\"b\"`" + `
+}
+
+func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/a", m.a)
+}
+`,
+		})
+		if decl == "" {
+			assert.Empty(t, a.Warnings())
+			continue
+		}
+		require.Len(t, a.Warnings(), 1, decl)
+		assert.Contains(t, a.Warnings()[0], "which go-bricks cannot bind ("+reasonStruct+")", decl)
 	}
 }
