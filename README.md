@@ -343,6 +343,11 @@ nested Go module, is not.
   string is not assignable to type main.Scope`) instead of binding; from v0.58.1
   it binds. The binding warning follows the v0.58.1+ binder, so it does not
   warn on such a parameter.
+- An inline verb, a `\:` after a path parameter's name (`/orders/:id\:cancel`),
+  ends the name and is documented as `/orders/{id}:cancel`, a route of its own
+  beside `/orders/{id}`, as go-bricks v0.73.0+ serves it. Earlier versions read
+  the whole rest of the segment as the parameter's name, so there the two are
+  one route node, which the spec does not reflect.
 - On go-bricks v0.45.0 through v0.60.x, a `validationErrors` entry also
   carries `value`, and `details` is sent in any development environment even
   with `app.debug` off. The `ErrorResponse` schema follows v0.61.0+, so it

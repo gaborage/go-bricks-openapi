@@ -7,6 +7,7 @@
 //	/e/a\:x               -> /e/a:x
 //	/s/\:lit              -> /s/:lit
 //	/x/\:a:b              -> /x/:a{b}
+//	/o/:id\:cancel        -> /o/{id}:cancel, a route of its own beside /o/{id}
 package midsegment
 
 import (
@@ -43,6 +44,18 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 	server.GET(hr, r, `/e/a\:x`, m.esc, server.WithTags("midsegment"))
 	server.GET(hr, r, `/s/\:lit`, m.lit, server.WithTags("midsegment"))
 	server.GET(hr, r, `/x/\:a:b`, m.mixed, server.WithTags("midsegment"))
+	server.GET(hr, r, "/o/:id", m.order, server.WithTags("midsegment"))
+	server.GET(hr, r, `/o/:id\:cancel`, m.order, server.WithTags("midsegment"))
+	server.GET(hr, r, `/o/:id\:refund`, m.order, server.WithTags("midsegment"))
+}
+
+// OrderReq binds the parameter ahead of an inline verb.
+type OrderReq struct {
+	ID string `param:"id"`
+}
+
+func (m *Module) order(req OrderReq, ctx server.HandlerContext) (server.Result[Out], server.IAPIError) {
+	return server.NewResult(http.StatusOK, Out{}), nil
 }
 
 func (m *Module) file(req FileReq, ctx server.HandlerContext) (server.Result[Out], server.IAPIError) {

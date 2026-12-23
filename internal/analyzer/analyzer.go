@@ -2142,8 +2142,9 @@ func lookupConst(name string, scopes constScopes, at token.Pos, pkgConsts map[st
 // normalizePath converts an Echo-style route path into OpenAPI 3.0 path
 // templating. It follows echo's DefaultRouter.Add: an unescaped ":" starts a
 // path parameter anywhere in a segment, its name running to the next "/"
-// (further colons included), and OpenAPI templates it with braces. An escaped
-// "\:" is a literal colon; echo drops the backslash, so the path does too.
+// (further colons included) or to an inline verb (paramNameEnd), and OpenAPI
+// templates it with braces. An escaped "\:" is a literal colon; echo drops the
+// backslash, so the path does too.
 // Everything else is preserved verbatim:
 //
 //	/users/:id             -> /users/{id}
@@ -2152,6 +2153,7 @@ func lookupConst(name string, scopes constScopes, at token.Pos, pkgConsts map[st
 //	/n/a:x:y               -> /n/a{x:y}
 //	/e/a\:x                -> /e/a:x
 //	/x/\:a:b               -> /x/:a{b}
+//	/orders/:id\:cancel    -> /orders/{id}:cancel
 //
 // A bare ":" with no name is left untouched (defensive — emitting "{}" would
 // produce an invalid template).
@@ -2176,7 +2178,7 @@ func normalizePath(path string) string {
 			b.WriteByte(':')
 			i++
 		case path[i] == ':':
-			name, _, _ := strings.Cut(path[i+1:], "/")
+			name := path[i+1 : paramNameEnd(path, i+1)]
 			if name == "" {
 				b.WriteByte(':')
 				continue

@@ -3362,6 +3362,16 @@ func TestNormalizePath(t *testing.T) {
 		// echo starts a parameter at any unescaped ':', its name running to the
 		// next '/', and reads "\:" as a literal colon, dropping the backslash.
 		{
+			name: "inline_verb",
+			in:   `/orders/:id\:cancel`,
+			want: "/orders/{id}:cancel",
+		},
+		{
+			name: "inline_verb_before_more_segments",
+			in:   `/orders/:id\:cancel/lines/:n`,
+			want: "/orders/{id}:cancel/lines/{n}",
+		},
+		{
 			name: "mid_segment_param_at_end",
 			in:   "/m/a:x",
 			want: "/m/a{x}",

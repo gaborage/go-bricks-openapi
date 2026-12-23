@@ -16,12 +16,13 @@ const duplicateRouteWarning = "route %s %s at %s is the same route node as %s %s
 	"— documenting the first; the second is dropped from the spec"
 
 // routeNodeKey identifies the echo router node a method and a raw go-bricks
-// path land on. It is go-bricks v0.71.1's server.routeNodeKey, ported
-// verbatim: a missing leading slash is added; an unescaped ':' starts a
-// parameter anywhere in the path and its name runs to the next '/', so the
-// name is dropped; an escaped "\:" is a literal colon and is kept verbatim;
-// the first '*' outside a parameter name is the wildcard and ends the path,
-// so anything after it is dropped. Two paths with the same key are one route.
+// path land on. It is a port of go-bricks v0.75.0's server.routeNodeKey: a
+// missing leading slash is added; an unescaped ':' starts a parameter anywhere
+// in the path and its name (paramNameEnd) is dropped; an escaped "\:" is a
+// literal colon and is kept verbatim, the one opening an inline verb included,
+// so "/:id\:cancel" is a node of its own beside "/:id"; the first '*' outside a
+// parameter name is the wildcard and ends the path, so anything after it is
+// dropped. Two paths with the same key are one route.
 //
 // path must be the raw joined path (joinRoutePath's result), never a
 // normalizePath'd one: "{id}" is not a parameter to this grammar.
@@ -32,21 +33,56 @@ func routeNodeKey(method, path string) string {
 	var b strings.Builder
 	b.WriteString(method)
 	b.WriteByte(' ')
-	for i := 0; i < len(path); i++ {
-		switch c := path[i]; {
-		case c == ':' && path[i-1] != '\\': // path[0] is '/', so i >= 1 here
+	for i := 0; i < len(path); {
+		switch {
+		case isParamStart(path, i):
 			b.WriteByte(':')
-			for i+1 < len(path) && path[i+1] != '/' {
-				i++
-			}
-		case c == '*':
+			i = paramNameEnd(path, i+1)
+		case path[i] == '*':
 			b.WriteByte('*')
 			return b.String()
 		default:
-			b.WriteByte(c)
+			b.WriteByte(path[i])
+			i++
 		}
 	}
 	return b.String()
+}
+
+// isParamStart reports whether path[i] is a ':' opening a parameter, one no
+// backslash escapes.
+func isParamStart(path string, i int) bool {
+	return path[i] == ':' && (i == 0 || path[i-1] != '\\')
+}
+
+// paramNameEnd returns where the parameter name starting at path[start] ends,
+// as go-bricks v0.73.0+ (server/route_template.go) and its echo router read
+// it: at the segment's end, or at a "\:" opening an inline verb
+// (/:id\:cancel) after a name holding no ':' or '*'. Before v0.73.0 the name
+// always ran to the segment's end.
+func paramNameEnd(path string, start int) int {
+	plainName := true
+	i := start
+	for ; i < len(path) && path[i] != '/'; i++ {
+		if plainName && strings.HasPrefix(path[i:], `\:`) && isInlineVerb(path[i+2:]) {
+			return i
+		}
+		if path[i] == ':' || path[i] == '*' {
+			plainName = false
+		}
+	}
+	return i
+}
+
+// isInlineVerb reports whether rest, the route text after an escaped colon,
+// stays static to the end of its segment: no '*' and no unescaped ':'.
+func isInlineVerb(rest string) bool {
+	for i := 0; i < len(rest) && rest[i] != '/'; i++ {
+		if rest[i] == '*' || isParamStart(rest, i) {
+			return false
+		}
+	}
+	return true
 }
 
 // routeNodes is the set of route-node keys one module's walk has claimed, so
