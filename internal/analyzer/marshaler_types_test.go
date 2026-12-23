@@ -649,8 +649,8 @@ func TestMarshalerTypeFieldWarnings(t *testing.T) {
 }
 
 // TestMarshalerTypeParamsByKind pins that parameters stay typed by kind: a
-// text Level is an integer, and binds, and a struct Marshaler type keeps its
-// component but warns that go-bricks cannot bind it (issue 121).
+// text Level is an integer, since its kind binds before its UnmarshalText, while
+// a struct with UnmarshalText binds as text: a string, with no component.
 func TestMarshalerTypeParamsByKind(t *testing.T) {
 	decls := "\ntype Params struct {\n\tLevel  Level  `query:\"level\"`\n\tHLevel Level  `header:\"X-Level\"`\n" +
 		"\tM      MoneyT `query:\"m\"`\n}\n"
@@ -659,11 +659,9 @@ func TestMarshalerTypeParamsByKind(t *testing.T) {
 	got := renders(t, a.typeRegistry["Params"])
 	assert.Equal(t, "int", got["Level"])
 	assert.Equal(t, "int", got["HLevel"])
-	assert.Equal(t, "$MoneyT", got["M"])
-	assert.Contains(t, a.typeRegistry, mtMoneyT)
-	assert.Equal(t, []string{
-		fmt.Sprintf(unbindableParamWarning, "M", filepath.FromSlash("mod/module.go")+":25:2", paramTypeQuery, "m", mtMoneyT, reasonStruct),
-	}, a.warnings)
+	assert.Equal(t, goTypeString, got["M"])
+	assert.NotContains(t, a.typeRegistry, mtMoneyT)
+	assert.Empty(t, a.warnings)
 }
 
 // TestStructMarshalerUnderlyingMode pins a defined type over a qualified

@@ -707,18 +707,24 @@ func (a *ProjectAnalyzer) embedMethodSet(f *ast.Field, c resolveCtx, open []stri
 	}
 	via := s.Name
 	if s.Kind == models.ShapeInstantiation && s.Inst != nil {
-		// A generic embed promotes the methods declared on its generic
-		// receiver and on what its declaration names (issue 114).
-		via, s = s.Inst.Written, models.TypeShape{Kind: models.ShapeNamed, Name: s.Inst.Base}
+		via = s.Inst.Written
 	}
-	em := embedMethods{via: via, ptr: ptr}
-	switch {
-	case s.Kind != models.ShapeNamed:
-		em.set = methodSet{}
-	case strings.Contains(s.Name, "."):
-		em.set = a.qualifiedMethodSet(s.Name, c, true, open)
-	default:
-		em.set = a.methodSetOf(s.Name, c, true, open)
+	return embedMethods{via: via, ptr: ptr, set: a.namedMethodSet(s, c, open)}
+}
+
+// namedMethodSet returns the method set of the named type s names, written in
+// c's file: a local or qualified name's, or an Instantiation's, whose methods
+// are those declared on its generic receiver and on what its declaration names
+// (issue 114). Any other Shape has none.
+func (a *ProjectAnalyzer) namedMethodSet(s models.TypeShape, c resolveCtx, open []string) methodSet {
+	name := s.Name
+	if s.Kind == models.ShapeInstantiation && s.Inst != nil {
+		name = s.Inst.Base
+	} else if s.Kind != models.ShapeNamed {
+		return methodSet{}
 	}
-	return em
+	if strings.Contains(name, ".") {
+		return a.qualifiedMethodSet(name, c, true, open)
+	}
+	return a.methodSetOf(name, c, true, open)
 }

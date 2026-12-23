@@ -14,14 +14,13 @@ import (
 	"github.com/gaborage/go-bricks-openapi/internal/testutil"
 )
 
-// unbindableParamModSrc is a module whose one route takes a uuid.UUID path
-// parameter, an array go-bricks cannot bind.
+// unbindableParamModSrc is a module whose one route takes a []string path
+// parameter, a slice go-bricks cannot bind there.
 const unbindableParamModSrc = `package svc
 
 import (
 	"github.com/gaborage/go-bricks/app"
 	"github.com/gaborage/go-bricks/server"
-	"github.com/google/uuid"
 )
 
 type Module struct{}
@@ -31,7 +30,7 @@ func (m *Module) Init(deps *app.ModuleDeps) error { return nil }
 func (m *Module) Shutdown() error                 { return nil }
 
 type GetReq struct {
-	ID uuid.UUID ` + "`param:\"id\"`" + `
+	ID []string ` + "`param:\"id\"`" + `
 }
 
 type Item struct {
@@ -48,9 +47,9 @@ func (m *Module) get(req GetReq, ctx server.HandlerContext) (server.Result[Item]
 `
 
 // TestRunGenerateUnbindableParamFailsStrict pins issue 121 through the CLI: a
-// uuid.UUID path parameter raises one warning, so generate --strict fails
+// []string path parameter raises one warning, so generate --strict fails
 // with the strict error and no artifact, while a non-strict run documents the
-// parameter as before (a uuid string), and doctor reports a caveat.
+// parameter as before (an array of strings), and doctor reports a caveat.
 func TestRunGenerateUnbindableParamFailsStrict(t *testing.T) {
 	dir := writeProject(t, "module github.com/example/svc\n\ngo 1.26.0\n\nrequire github.com/gaborage/go-bricks "+verifiedGoBricksVer+"\n",
 		unbindableParamModSrc)
@@ -59,8 +58,8 @@ func TestRunGenerateUnbindableParamFailsStrict(t *testing.T) {
 	require.NoError(t, err)
 	warnings := a.Warnings()
 	require.Len(t, warnings, 1)
-	assert.True(t, strings.HasSuffix(warnings[0], `is the path parameter "id" of type uuid.UUID, which go-bricks cannot bind `+
-		"(an array), so a request that sends it gets a 400"), warnings[0])
+	assert.True(t, strings.HasSuffix(warnings[0], `is the path parameter "id" of type []string, which go-bricks cannot bind `+
+		"(a slice in a path parameter), so go-bricks v0.73.0+ refuses to start the service, and earlier versions answer 400 to a request that sends it"), warnings[0])
 
 	out := filepath.Join(t.TempDir(), outputFileName)
 	var runErr error
@@ -78,7 +77,7 @@ func TestRunGenerateUnbindableParamFailsStrict(t *testing.T) {
 	require.Len(t, params, 1)
 	id, ok := params[0].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, map[string]any{"type": "string", "format": "uuid"}, id["schema"])
+	assert.Equal(t, map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, id["schema"])
 
 	strictOut := filepath.Join(t.TempDir(), outputFileName)
 	testutil.CaptureStdout(t, func() {
@@ -91,7 +90,7 @@ func TestRunGenerateUnbindableParamFailsStrict(t *testing.T) {
 		runErr = runDoctor(&DoctorOptions{ProjectRoot: dir, GoVersion: minGoVersion})
 	})
 	require.NoError(t, runErr, "an unbindable parameter is a caveat, not a hard error")
-	assert.Contains(t, doctorOut, "which go-bricks cannot bind (an array)")
+	assert.Contains(t, doctorOut, "which go-bricks cannot bind (a slice in a path parameter)")
 	assert.Contains(t, doctorOut, "Ready with caveats")
 	assert.NotContains(t, doctorOut, "All checks passed")
 }
