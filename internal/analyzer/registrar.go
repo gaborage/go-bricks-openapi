@@ -323,7 +323,8 @@ type registrarTracker struct {
 	captured map[declKey]bool
 	// proven holds the variables known to be registrars by more than a Group
 	// method, which another type may have: those a caller handed a registrar,
-	// and those assigned a proven one (routeWalker.provenRegistrar). A
+	// those declared as one (routeWalker.typedRegistrars), and those assigned
+	// a proven one (routeWalker.provenRegistrar). A
 	// variable keeps its type, so one such write settles it whatever becomes
 	// of its prefix.
 	proven  map[declKey]bool
@@ -608,18 +609,10 @@ func (v bindingView) registrar(ident *ast.Ident) (registrarPrefix, bool) {
 }
 
 // proven reports whether ident, at its own position, is a variable proven to be
-// a registrar (registrarTracker.proven), or hides one.
+// a registrar (registrarTracker.proven). One that only hides a registrar of
+// the same name may be of any type.
 func (v bindingView) proven(ident *ast.Ident) bool {
-	key := keyAt(ident.Name, ident.Pos(), v.scopes)
-	if v.registrars.holds(key) {
-		return v.registrars.proven[key]
-	}
-	for _, from := range v.scopes.hidden(ident.Name, ident.Pos()) {
-		if outer := (declKey{name: ident.Name, from: from}); v.registrars.holds(outer) {
-			return v.registrars.proven[outer]
-		}
-	}
-	return false
+	return v.registrars.proven[keyAt(ident.Name, ident.Pos(), v.scopes)]
 }
 
 // shadowedRegistrar covers an identifier whose own declaration holds no

@@ -277,7 +277,7 @@ func (a *ProjectAnalyzer) exactSignature(ft *ast.FuncType, sig methodSignature, 
 // package, or declared as an alias that leads to it (type byte = uint8),
 // through the module's other packages too. One of several build-tagged
 // declarations doing so is enough, and an alias of a type outside the module,
-// which cannot be read, is taken at its word.
+// which cannot be read, is taken at its word, as is a chain too long to follow.
 func (a *ProjectAnalyzer) meansBuiltin(name string, file *ast.File, path string) bool {
 	return a.leadsToBuiltin(name, name, file, path, maxNamedResolutionDepth)
 }
@@ -289,7 +289,7 @@ func (a *ProjectAnalyzer) leadsToBuiltin(name, target string, file *ast.File, pa
 	if len(decls) == 0 {
 		return target == name || (name != frameworkTypeError && (target == goTypeByte || target == goTypeUint8))
 	}
-	return depth > 0 && slices.ContainsFunc(decls, func(d typeDecl) bool {
+	return depth == 0 || slices.ContainsFunc(decls, func(d typeDecl) bool {
 		if !d.spec.Assign.IsValid() {
 			return false
 		}
