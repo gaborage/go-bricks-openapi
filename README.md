@@ -338,8 +338,8 @@ nested Go module, is not.
   `UnmarshalText` binds as an integer and is documented as one. A type of the
   module that binds through `UnmarshalText` is documented as a string,
   whatever it is made of. A parameter whose type is not resolved (an
-  out-of-module type outside the well-known table, a generic instantiation)
-  keeps its own warning and gets no binding warning, and `UnmarshalText`
+  out-of-module type outside the well-known table, or a generic type outside
+  the module) keeps its own warning and gets no binding warning, and `UnmarshalText`
   promoted from such a type is not seen, so its embedding struct warns.
 - Only a top-level field of the request type, or one promoted from an embedded
   struct, is a parameter. go-bricks v0.73.0+ also refuses to start a service

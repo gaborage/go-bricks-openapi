@@ -901,6 +901,7 @@ func (w *routeWalker) walkBody(body *ast.BlockStmt, seed prefixMap) {
 	}
 	outer := funcTypeBindings(w.signature, w.recvVar, body.Pos())
 	registrars := newRegistrarTracker(body, outer, seed)
+	maps.Copy(registrars.proven, w.typedRegistrars(body))
 	if w.localNames == nil {
 		w.localNames = map[string]bool{}
 	}
@@ -918,6 +919,33 @@ func (w *routeWalker) walkBody(body *ast.BlockStmt, seed prefixMap) {
 		}
 		w.recordBindings(n, view)
 	})
+}
+
+// typedRegistrars returns the variables body declares as server.RouteRegistrar:
+// the parameters of its closures, and var declarations with that type. Each
+// enters scope where scopeBindings puts it.
+func (w *routeWalker) typedRegistrars(body *ast.BlockStmt) map[declKey]bool {
+	typed := map[declKey]bool{}
+	add := func(names []*ast.Ident, t ast.Expr, from token.Pos) {
+		if !w.a.isRouteRegistrarType(t, w.serverAliases) {
+			return
+		}
+		for _, name := range names {
+			typed[declKey{name: name.Name, from: from}] = true
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch d := n.(type) {
+		case *ast.FuncLit:
+			for _, p := range d.Type.Params.List {
+				add(p.Names, p.Type, d.Body.Pos())
+			}
+		case *ast.ValueSpec:
+			add(d.Names, d.Type, d.End())
+		}
+		return true
+	})
+	return typed
 }
 
 // visitCall dispatches one call node to the route builders, falling through to

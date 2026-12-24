@@ -191,6 +191,23 @@ func TestInlineGroupOnUnresolvedRegistrar(t *testing.T) {
 	assert.Contains(t, a.Warnings()[0], "whose group prefix depends on control flow")
 }
 
+// TestInlineGroupOnTypedRegistrar pins that a variable declared as
+// server.RouteRegistrar is surely one, so a raw route on a group opened inline
+// on it counts: a closure's parameter, also one that hides the module's
+// registrar and so has an unknown prefix, and a var declaration.
+func TestInlineGroupOnTypedRegistrar(t *testing.T) {
+	a, routes := analyzeSingleModule(t, scopedModuleSrc("", `var late server.RouteRegistrar
+	late = r
+	late.Group("/late").Add("GET", "/raw", m.raw)
+	each(func(p server.RouteRegistrar) { p.Group("/in").Add("GET", "/raw", m.raw) })
+	v := r.Group("/v1")
+	each(func(v server.RouteRegistrar) { v.Group("/hid").Add("GET", "/raw", m.raw) })
+	v.Group("/own").Add("GET", "/raw", m.raw)`))
+	assert.Equal(t, []string{"/late/raw", "/in/raw", "/v1/own/raw"}, orderedRoutePaths(routes))
+	require.Len(t, a.Warnings(), 1)
+	assert.Contains(t, a.Warnings()[0], "v.Group.Add")
+}
+
 // TestGroupCallThatIsNoRegistrar pins that a Group(...) argument counts as a
 // passed registrar only when it is opened on one: slog.Group("http") handed to
 // a call the walk cannot follow raises nothing, and an inline group does.
@@ -206,6 +223,10 @@ func TestGroupCallThatIsNoRegistrar(t *testing.T) {
 		tags = labels.Group("c")
 	}
 	tags.Group("d").Add(1)
+	{
+		r := collection{}
+		r.Group("metadata").Add(1)
+	}
 	alias := tags
 	alias.Group("e").Add(1)
 	server.GET(hr, r, "/x", m.h)`))

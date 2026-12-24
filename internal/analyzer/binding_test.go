@@ -606,6 +606,7 @@ func TestTextParamShadowedBuiltins(t *testing.T) {
 		binds bool
 	}{
 		{"", true},
+		{"type (\n\tbyte = a0\n\ta0 = a1\n\ta1 = a2\n\ta2 = a3\n\ta3 = a4\n\ta4 = a5\n\ta5 = a6\n\ta6 = a7\n\ta7 = a8\n\ta8 = uint8\n)", true},
 		{"type byte = narrow", true}, // narrow is a uint8 alias in one of its build-tagged files
 		{"type byte = uint8", true},
 		{"type (\n\tbyte = octet\n\toctet = uint8\n)", true},
