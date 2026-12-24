@@ -177,6 +177,20 @@ func TestTenantOwnedGroupPassedToUnfollowedCall(t *testing.T) {
 	assert.Contains(t, a.Warnings()[0], "skipping registerElsewhere(...): it receives a route registrar")
 }
 
+// TestInlineGroupOnUnresolvedRegistrar pins that a raw route on a group opened
+// inline on a surely known registrar is still reported once the registrar's
+// prefix depends on the path taken.
+func TestInlineGroupOnUnresolvedRegistrar(t *testing.T) {
+	a, routes := analyzeSingleModule(t, scopedModuleSrc("", `v := r.Group("/a")
+	if m.on {
+		v = r.Group("/b")
+	}
+	v.Group("/in").Add("GET", "/raw", m.raw)`))
+	assert.Empty(t, routes)
+	require.Len(t, a.Warnings(), 1)
+	assert.Contains(t, a.Warnings()[0], "whose group prefix depends on control flow")
+}
+
 // TestGroupCallThatIsNoRegistrar pins that a Group(...) argument counts as a
 // passed registrar only when it is opened on one: slog.Group("http") handed to
 // a call the walk cannot follow raises nothing, and an inline group does.
@@ -188,6 +202,12 @@ func TestGroupCallThatIsNoRegistrar(t *testing.T) {
 	tags.Group("b").Add(1)
 	tags.Group("b").Group("c").Add(1)
 	logAttr(tags.Group("b"))
+	if m.on {
+		tags = labels.Group("c")
+	}
+	tags.Group("d").Add(1)
+	alias := tags
+	alias.Group("e").Add(1)
 	server.GET(hr, r, "/x", m.h)`))
 	assert.Empty(t, a.Warnings())
 

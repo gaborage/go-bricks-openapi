@@ -948,13 +948,18 @@ func (w *routeWalker) recordBindings(n ast.Node, view bindingView) {
 	// is read from the bindings in effect before the statement.
 	values := make([]registrarPrefix, len(writes))
 	traced := make([]bool, len(writes))
+	proven := make([]bool, len(writes))
 	for i := range writes {
 		values[i], traced[i] = w.writtenValue(writes[i].rhs, view)
+		proven[i] = w.provenRegistrar(writes[i].rhs, view)
 	}
 	for i := range writes {
 		key := keyAt(writes[i].lhs.Name, at, view.scopes)
 		if traced[i] || view.registrars.holds(key) {
 			view.registrars.assign(key, n.Pos(), at, values[i])
+		}
+		if proven[i] {
+			view.registrars.proven[key] = true
 		}
 	}
 }
@@ -971,9 +976,7 @@ func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value regist
 		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
 	}
 	if parent, arg, ok := w.tenantGroupArgs(rhs); ok {
-		family := w.groupBinding(w.parentBinding(parent, view), arg, view)
-		family.inferred = false // the package function returns a registrar
-		return family, true
+		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
 	}
 	if ident, ok := rhs.(*ast.Ident); ok {
 		if known, exists := view.registrar(ident); exists {
@@ -997,27 +1000,33 @@ func (w *routeWalker) opensGroup(parent ast.Expr) bool {
 	return ok && w.opensGroup(outer)
 }
 
-// isRegistrar reports whether expr is surely a registrar: a known one, a
-// server.TenantOwnedGroup(...) call, or a Group(...) call on either.
-// writtenValue also reads a Group call on a variable the walk holds no
-// binding for, which is right where a registrar is expected and wrong
-// anywhere else: slog.Group("http") is no registrar, and neither is a group
-// opened on a variable that holds such a value (registrarPrefix.inferred).
+// isRegistrar reports whether expr is read as a registrar where nothing says
+// one is expected: a known one, or a call that surely opens a group
+// (provenRegistrar). writtenValue also reads a Group call on a variable the
+// walk holds no binding for, which is wrong here: slog.Group("http") is no
+// registrar, and neither is a group opened on a variable that holds such a
+// value.
 func (w *routeWalker) isRegistrar(expr ast.Expr, view bindingView) bool {
-	expr = ast.Unparen(expr)
-	if ident, ok := expr.(*ast.Ident); ok {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
 		_, known := view.registrar(ident)
 		return known
+	}
+	return w.provenRegistrar(expr, view)
+}
+
+// provenRegistrar reports whether expr is a registrar by more than a Group
+// method: a variable proven to be one (bindingView.proven), a
+// server.TenantOwnedGroup(...) call, or a Group(...) call on either.
+func (w *routeWalker) provenRegistrar(expr ast.Expr, view bindingView) bool {
+	expr = ast.Unparen(expr)
+	if ident, ok := expr.(*ast.Ident); ok {
+		return view.proven(ident)
 	}
 	if _, _, ok := w.tenantGroupArgs(expr); ok {
 		return true
 	}
 	parent, _, ok := groupCallArg(expr)
-	if !ok || !w.isRegistrar(parent, view) {
-		return false
-	}
-	group, _ := w.writtenValue(parent, view)
-	return !group.inferred
+	return ok && w.provenRegistrar(parent, view)
 }
 
 // registrarName names a registrar expression in a diagnostic: the variable,
@@ -1056,13 +1065,13 @@ func (w *routeWalker) tenantGroupArgs(expr ast.Expr) (parent, prefix ast.Expr, o
 // parentBinding is the binding of the registrar a group is opened on. An
 // identifier the walk holds no binding for — a closure parameter under a fresh
 // name, a package-level variable, a local not assigned a registrar —
-// contributes an empty, resolved, inferred prefix. One that shadows a group registrar is
+// contributes an empty, resolved prefix. One that shadows a group registrar is
 // untraced (see bindingView.shadowedRegistrar), and so is any other expression
 // writtenValue cannot follow.
 func (w *routeWalker) parentBinding(parent ast.Expr, view bindingView) registrarPrefix {
 	value, traced := w.writtenValue(parent, view)
 	if _, isIdent := ast.Unparen(parent).(*ast.Ident); isIdent && !traced {
-		return registrarPrefix{resolved: true, inferred: true}
+		return registrarPrefix{resolved: true}
 	}
 	return value
 }
@@ -1081,7 +1090,6 @@ func (w *routeWalker) groupBinding(inherited registrarPrefix, arg ast.Expr, view
 		path:     inherited.path + normalizeGroupPrefix(value),
 		resolved: inherited.resolved && resolved,
 		cause:    inherited.cause,
-		inferred: inherited.inferred,
 	}
 }
 

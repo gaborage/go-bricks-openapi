@@ -721,10 +721,16 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 // by its type argument, not by a package type named like the type parameter.
 func TestTextParamTypeArgument(t *testing.T) {
 	for _, tt := range []struct {
-		arg   string
+		req   string
 		binds bool
-	}{{"Bad", false}, {"T", true}} {
-		t.Run(tt.arg, func(t *testing.T) {
+	}{
+		{"GReq[Bad]", false}, {"GReq[T]", true},
+		{"GReq[Same[Bad]]", false}, {"GReq[Same[T]]", true},
+		{"GReq[Ptr[Bad]]", false}, {"GReq[Ptr[T]]", true},
+		{"GReq[Box[Bad]]", true},
+		{"BadAlias", false}, {"GoodAlias", true},
+	} {
+		t.Run(tt.req, func(t *testing.T) {
 			a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": resolveModuleHead + `
 type T struct{ N int }
 
@@ -732,11 +738,27 @@ func (t *T) UnmarshalText(p []byte) error { return nil }
 
 type Bad struct{ N int }
 
+type Same[T any] = T
+
+type Ptr[T any] *T
+
+type Box[T any] struct{ V T }
+
+func (b *Box[T]) UnmarshalText(p []byte) error { return nil }
+
+type BadAlias struct {
+	V Same[Bad] ` + "`query:\"v\"`" + `
+}
+
+type GoodAlias struct {
+	V Same[T] ` + "`query:\"v\"`" + `
+}
+
 type GReq[T any] struct {
 	V T ` + "`query:\"v\"`" + `
 }
 
-func (m *Module) a(req GReq[` + tt.arg + `], ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+func (m *Module) a(req ` + tt.req + `, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
 
 func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
 	server.GET(hr, r, "/a", m.a)

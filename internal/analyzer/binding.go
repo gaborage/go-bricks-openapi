@@ -224,7 +224,12 @@ func (a *ProjectAnalyzer) paramBindsText(declared models.TypeShape, r *models.Ty
 	if !known || reason == "" || reason == reasonInterface {
 		return false
 	}
-	s := declared
+	return a.typeBindsText(declared, c)
+}
+
+// typeBindsText reports whether s, a type as written in c's file, or what it
+// points to at any depth, has UnmarshalText.
+func (a *ProjectAnalyzer) typeBindsText(s models.TypeShape, c resolveCtx) bool {
 	for range maxBindingSteps {
 		arg, bound := c.env[s.Name]
 		switch {
@@ -236,40 +241,54 @@ func (a *ProjectAnalyzer) paramBindsText(declared models.TypeShape, r *models.Ty
 			c.env, s = arg.env, arg.shape
 		case s.Kind == models.ShapeStruct && s.Struct != nil && s.Struct.Literal != nil:
 			return a.promotedMethods(s.Struct.Literal, c, nil).bindsText()
-		case a.namedMethodSet(s, c, nil).bindsText():
-			return true
 		default:
-			target, site, ok := a.pointerNameTarget(s, c)
+			target, at, ok := a.nameTarget(s, c)
+			// A generic alias has no methods: its target's, under its
+			// arguments, are what counts.
+			if generic := s.Kind == models.ShapeInstantiation; (!ok || !generic) && a.namedMethodSet(s, c, nil).bindsText() {
+				return true
+			}
 			if !ok {
 				return false
 			}
-			c = c.in(site.file, site.path)
-			c.env, s = nil, target
+			s, c = target, at
 		}
 	}
 	return false
 }
 
-// maxBindingSteps bounds paramBindsText's walk of a parameter's type, whose
+// maxBindingSteps bounds typeBindsText's walk of a parameter's type, whose
 // aliases can form a cycle: invalid Go that still parses.
 const maxBindingSteps = 4 * maxNamedResolutionDepth
 
-// pointerNameTarget returns the type a name standing for a pointer is declared
-// as, and the file declaring it: the binder allocates what such a parameter
-// points to and binds that (type P = *Hash, type P *Hash). An alias is
-// followed whatever it names; a defined type over anything but a pointer
-// literal has only its own methods, so it is not. ok is false for any other
-// type.
-func (a *ProjectAnalyzer) pointerNameTarget(s models.TypeShape, c resolveCtx) (models.TypeShape, pkgFile, bool) {
-	if s.Kind != models.ShapeNamed {
-		return models.TypeShape{}, pkgFile{}, false
+// nameTarget returns the type that a name, or an Instantiation, stands for,
+// with the context to read it in: an alias's target, whatever it is, and what
+// a defined pointer type is declared as, since the binder allocates what such
+// a parameter points to and binds that (type P = *Hash, type P *Hash). Any
+// other defined type has only its own methods, so ok is false for it.
+func (a *ProjectAnalyzer) nameTarget(s models.TypeShape, c resolveCtx) (models.TypeShape, resolveCtx, bool) {
+	var (
+		g   genericDecl
+		env typeEnv
+		ok  bool
+	)
+	switch s.Kind {
+	case models.ShapeInstantiation:
+		if g, ok = a.genericDeclOf(s.Inst, c); ok {
+			env = g.bind(s.Inst.Args, c)
+		}
+	case models.ShapeNamed:
+		g.spec, g.site, ok = a.typeSpecOf(s.Name, pkgFile{file: c.file, path: c.path})
+		ok = ok && g.spec.TypeParams == nil
+	default:
 	}
-	ts, site, ok := a.typeSpecOf(s.Name, pkgFile{file: c.file, path: c.path})
-	if !ok || ts.TypeParams != nil {
-		return models.TypeShape{}, pkgFile{}, false
+	if !ok {
+		return models.TypeShape{}, c, false
 	}
-	target := a.typeShape(ts.Type)
-	return target, site, ts.Assign.IsValid() || target.Kind == models.ShapePointer
+	target := a.typeShape(g.spec.Type)
+	c = c.in(g.site.file, g.site.path)
+	c.env = env
+	return target, c, g.spec.Assign.IsValid() || target.Kind == models.ShapePointer
 }
 
 // bindsText reports whether ms holds an UnmarshalText with the interface's
