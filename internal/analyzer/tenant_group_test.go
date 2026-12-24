@@ -134,6 +134,30 @@ func TestTenantOwnedGroupAliasedServerImport(t *testing.T) {
 	assert.Equal(t, []string{"/partner/x"}, orderedRoutePaths(routes))
 }
 
+// TestTenantOwnedGroupShadowedImport pins that a local or a parameter named
+// like the server import is not the package: its TenantOwnedGroup method opens
+// no family, while the package's own call outside that scope still does.
+func TestTenantOwnedGroupShadowedImport(t *testing.T) {
+	decls := `type fake struct{}
+
+func (fake) TenantOwnedGroup(r server.RouteRegistrar, prefix string, p any) server.RouteRegistrar { return r }
+
+func (m *Module) one(hr *server.HandlerRegistry, fam server.RouteRegistrar) { server.GET(hr, fam, "/one", m.h) }
+func (m *Module) two(hr *server.HandlerRegistry, fam server.RouteRegistrar) { server.GET(hr, fam, "/two", m.h) }
+func (m *Module) three(hr *server.HandlerRegistry, fam server.RouteRegistrar) { server.GET(hr, fam, "/three", m.h) }
+
+func (m *Module) param(hr *server.HandlerRegistry, r server.RouteRegistrar, server fake) {
+	m.two(hr, server.TenantOwnedGroup(r, "/fake", nil))
+}`
+	_, routes := analyzeSingleModule(t, scopedModuleSrc(decls, `{
+		server := fake{}
+		m.one(hr, server.TenantOwnedGroup(r, "/fake", nil))
+	}
+	m.param(hr, r, fake{})
+	m.three(hr, server.TenantOwnedGroup(r, "/real", server.TenantPolicy{}))`))
+	assert.Equal(t, []string{"/one", "/two", "/real/three"}, orderedRoutePaths(routes))
+}
+
 // TestTenantOwnedGroupPassedToUnfollowedCall pins that a family handed inline
 // to a call the walk cannot follow raises the dropped-registrations warning.
 func TestTenantOwnedGroupPassedToUnfollowedCall(t *testing.T) {

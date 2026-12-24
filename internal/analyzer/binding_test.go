@@ -608,6 +608,10 @@ func TestTextParamShadowedBuiltins(t *testing.T) {
 		{"", true},
 		{"type byte = uint8", true},
 		{"type (\n\tbyte = octet\n\toctet = uint8\n)", true},
+		{"import \"github.com/example/app/compat\"\n\ntype byte = compat.Octet", true},
+		{"import \"github.com/example/app/compat\"\n\ntype error = compat.Failure", true},
+		{"import \"github.com/example/app/compat\"\n\ntype byte = compat.Wide", false},
+		{"import \"example.com/elsewhere\"\n\ntype byte = elsewhere.Octet", true},
 		{"type byte uint16", false},
 		{"type byte = uint16", false},
 		{"type byte = struct{}", false},
@@ -615,8 +619,9 @@ func TestTextParamShadowedBuiltins(t *testing.T) {
 	} {
 		t.Run(tt.decl, func(t *testing.T) {
 			a, _ := analyzeProjectRoutes(t, map[string]string{
-				"go.mod":       resolveGoMod,
-				"mod/types.go": "package mod\n\n" + tt.decl + "\n",
+				"go.mod":           resolveGoMod,
+				"mod/types.go":     "package mod\n\n" + tt.decl + "\n",
+				"compat/compat.go": "package compat\n\ntype (\n\tOctet = uint8\n\tFailure = error\n\tWide uint16\n)\n",
 				"mod/module.go": resolveModuleHead + `
 type Direct struct{ N int }
 
