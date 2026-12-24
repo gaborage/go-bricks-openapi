@@ -34,6 +34,9 @@ type registrarPrefix struct {
 	// value on every resolved prefix, so a group derived from a registrar
 	// inherits the cause of whichever ancestor failed.
 	cause prefixCause
+	// inferred marks a group opened on a variable the walk holds no binding
+	// for: a registrar by its Group method alone, which another type may have.
+	inferred bool
 }
 
 // pathDependentPrefix is the binding of a registrar whose prefix depends on

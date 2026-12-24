@@ -273,34 +273,36 @@ func (a *ProjectAnalyzer) exactSignature(ft *ast.FuncType, sig methodSignature, 
 }
 
 // meansBuiltin reports whether name, one of byte, uint8 and error written in
-// file (at path), is the builtin type of that name: not declared in the
+// file (at path), can be the builtin type of that name: not declared in the
 // package, or declared as an alias that leads to it (type byte = uint8),
-// through the module's other packages too. An alias of a type outside the
-// module cannot be read, so the name is taken at its word.
+// through the module's other packages too. One of several build-tagged
+// declarations doing so is enough, and an alias of a type outside the module,
+// which cannot be read, is taken at its word.
 func (a *ProjectAnalyzer) meansBuiltin(name string, file *ast.File, path string) bool {
-	target := name
-	for range maxNamedResolutionDepth {
-		ts, tf, tp, declared := a.resolveLocalTypeSpec(file, path, target)
-		if !declared {
-			return target == name || (name != frameworkTypeError && (target == goTypeByte || target == goTypeUint8))
-		}
-		if !ts.Assign.IsValid() {
+	return a.leadsToBuiltin(name, name, file, path, maxNamedResolutionDepth)
+}
+
+// leadsToBuiltin is meansBuiltin for target, the type that name's alias chain
+// has reached, written in file (at path), with depth links left to follow.
+func (a *ProjectAnalyzer) leadsToBuiltin(name, target string, file *ast.File, path string, depth int) bool {
+	decls := a.localTypeDecls(target, file, path)
+	if len(decls) == 0 {
+		return target == name || (name != frameworkTypeError && (target == goTypeByte || target == goTypeUint8))
+	}
+	return depth > 0 && slices.ContainsFunc(decls, func(d typeDecl) bool {
+		if !d.spec.Assign.IsValid() {
 			return false
 		}
-		switch rhs := ast.Unparen(ts.Type).(type) {
+		switch rhs := ast.Unparen(d.spec.Type).(type) {
 		case *ast.Ident:
-			target, file, path = rhs.Name, tf, tp
+			return a.leadsToBuiltin(name, rhs.Name, d.file, d.path, depth-1)
 		case *ast.SelectorExpr:
-			site, typeName, inModule := a.inModuleTypeSite(a.typeShape(rhs).Name, tf)
-			if !inModule {
-				return true
-			}
-			target, file, path = typeName, site.file, site.path
+			site, typeName, inModule := a.inModuleTypeSite(a.typeShape(rhs).Name, d.file)
+			return !inModule || a.leadsToBuiltin(name, typeName, site.file, site.path, depth-1)
 		default:
 			return false
 		}
-	}
-	return false
+	})
 }
 
 // matchTypes reports whether types has exactly one entry per predicate, each
