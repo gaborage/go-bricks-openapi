@@ -225,13 +225,19 @@ func stmtBindings(stmts []ast.Stmt) map[string]binding {
 	return scope
 }
 
-// bindDecl records a `const` or `var` declaration statement's names.
+// bindDecl records a `const`, `var` or `type` declaration statement's names. A
+// type holds no constant, so its binding exists only to shadow; Go scopes it
+// from its own name on.
 func bindDecl(scope map[string]binding, stmt *ast.DeclStmt) {
 	decl, ok := stmt.Decl.(*ast.GenDecl)
-	if !ok || (decl.Tok != token.CONST && decl.Tok != token.VAR) {
+	if !ok {
 		return
 	}
 	for _, spec := range decl.Specs {
+		if ts, isType := spec.(*ast.TypeSpec); isType {
+			bind(scope, ts.Name, binding{from: ts.Name.End()})
+			continue
+		}
 		bindValueSpec(scope, spec, decl.Tok == token.CONST)
 	}
 }

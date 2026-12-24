@@ -4,7 +4,7 @@ import "strings"
 
 // The helpers below mirror how go-bricks joins a route group's prefix and a
 // route's path (server/route_registrar.go and internal/pathutil, identical
-// from v0.53.0 through v0.71.1), so a route is documented at the path the
+// from v0.53.0 through v0.75.0), so a route is documented at the path the
 // service actually serves rather than at the two strings concatenated.
 
 // normalizeGroupPrefix is go-bricks' pathutil.NormalizePrefix: the canonical

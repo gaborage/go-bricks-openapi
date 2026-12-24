@@ -315,7 +315,7 @@ func f() {
 	}
 	assert.Equal(t, map[string]string{"a": "/a", "b": "/b"}, resolvable,
 		"only string constants declared directly in the statement list carry a value")
-	assert.ElementsMatch(t, []string{"c", "d", "e", "g"}, shadowOnly,
+	assert.ElementsMatch(t, []string{"c", "d", "e", "g", "T"}, shadowOnly,
 		"every other direct declaration binds the name without a value; the blank identifier and nested blocks do not")
 
 	for name, b := range got {

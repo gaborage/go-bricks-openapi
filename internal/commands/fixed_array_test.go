@@ -157,7 +157,7 @@ func TestRunGenerateFixedArrayFields(t *testing.T) {
 	require.NoError(t, err)
 	warnings := a.Warnings()
 	require.Len(t, warnings, 2)
-	assert.Contains(t, warnings[0], `the query parameter "prefix" of type [4]byte, which go-bricks cannot bind (an array)`)
+	assert.Contains(t, warnings[0], `the query parameter "prefix" of type [4]byte, which go-bricks cannot bind (an array with no UnmarshalText method)`)
 	assert.Contains(t, warnings[1], "holds a uintptr")
 
 	out := filepath.Join(t.TempDir(), outputFileName)

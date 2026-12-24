@@ -305,31 +305,14 @@ type EmbBig struct {
 	assert.Len(t, ws, 5, "%v", ws)
 }
 
-// TestBigTypeParamsWarnOnce pins issue 121's rows for the three types: a
-// query or header parameter of one, by value or by pointer, raises exactly
-// one warning, the binding warning, and never the Marshaler warning a value
-// one raises in a body position.
-func TestBigTypeParamsWarnOnce(t *testing.T) {
+// TestBigTypeParamsBind pins that a query or header parameter of one of the
+// three types, by value or by pointer, raises no warning: go-bricks binds it
+// through its UnmarshalText, and the Marshaler warning a value one raises in a
+// body position does not apply.
+func TestBigTypeParamsBind(t *testing.T) {
 	var extra strings.Builder
-	fields := map[string]string{}
 	for i, name := range bigTypes {
-		for j, written := range []string{name, "*" + name} {
-			field := fmt.Sprintf("B%d%d", i, j)
-			tag := fmt.Sprintf("query:\"b%d%d\"", i, j)
-			if j == 1 {
-				tag = fmt.Sprintf("header:\"X-B%d%d\"", i, j)
-			}
-			fmt.Fprintf(&extra, "\t%s %s `%s`\n", field, written, tag)
-			fields[field] = written
-		}
+		fmt.Fprintf(&extra, "\tV%d %s `query:\"v%d\"`\n\tP%d *%s `header:\"X-P%d\"`\n", i, name, i, i, name, i)
 	}
-	ws := analyzeBindRows(t, nil, extra.String())
-	for field, written := range fields {
-		got := warningsAbout(ws, field)
-		if assert.Len(t, got, 1, "%s: %v", field, ws) {
-			assert.Contains(t, got[0], "of type "+written+", which go-bricks cannot bind ("+reasonStruct+")")
-		}
-	}
-	assert.Empty(t, matching(ws, "has its own"), "%v", ws)
-	assert.Len(t, ws, len(fields), "%v", ws)
+	assert.Empty(t, analyzeBindRows(t, nil, extra.String()))
 }

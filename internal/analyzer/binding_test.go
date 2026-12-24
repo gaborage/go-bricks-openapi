@@ -51,6 +51,34 @@ type Level string
 func (l Level) MarshalText() ([]byte, error) { return []byte(l), nil }
 func (l *Level) UnmarshalText(b []byte) error { *l = Level(b); return nil }
 
+type Hash [4]byte
+
+func (h *Hash) UnmarshalText(b []byte) error { return nil }
+
+type HashA = Hash
+type HashD Hash
+
+type Joined []int
+
+func (j *Joined) UnmarshalText(b []byte) error { return nil }
+
+type WrapAddr struct{ netip.Addr }
+
+type GenText[T any] struct{ V T }
+
+func (g *GenText[T]) UnmarshalText(b []byte) error { return nil }
+
+type OddText struct{ N int }
+
+func (o *OddText) UnmarshalText(s string) error { return nil }
+
+type TwoText struct {
+	Hash   ` + "`json:\"-\"`" + `
+	Joined ` + "`json:\"-\"`" + `
+}
+
+type TextI interface{ UnmarshalText(b []byte) error }
+
 type Address struct {
 	City string ` + "`json:\"city\"`" + `
 }
@@ -119,6 +147,22 @@ var bindRows = []bindRow{
 	{"Num", "json.Number", queryTag("num"), ""},
 	{"Paren", "(int)", queryTag("paren"), ""},
 	{"PParen", "*(string)", queryTag("pParen"), ""},
+	// Binds through UnmarshalText (go-bricks v0.73.0+), declared, promoted or
+	// well-known, on any source and at any pointer depth.
+	{"Hash", "Hash", pathTag("hash"), ""},
+	{"PPHash", "**Hash", queryTag("ppHash"), ""},
+	{"HashA", "HashA", headerTag("X-Hash"), ""},
+	{"Joined", "Joined", pathTag("joined"), ""},
+	{"PJoined", "*Joined", queryTag("pJoined"), ""},
+	{"WrapA", "WrapAddr", queryTag("wrapA"), ""},
+	{"AnonText", "struct{ netip.Addr }", queryTag("anonText"), ""},
+	{"GenText", "GenText[int]", queryTag("genText"), ""},
+	// Its method set lacks the interface's UnmarshalText.
+	{"HashD", "HashD", queryTag("hashD"), reasonArray},
+	{"Odd", "OddText", queryTag("odd"), reasonStruct},
+	{"TwoText", "TwoText", queryTag("twoText"), reasonStruct},
+	{"Hashes", "[]Hash", queryTag("hashes"), reasonSliceElem},
+	{"TextI", "TextI", queryTag("textI"), reasonInterface},
 	// Binds on query and header only: a slice of a string kind.
 	{"Strs", "[]string", queryTag("strs"), ""},
 	{"HStrs", "[]string", headerTag("X-Strs"), ""},
@@ -129,10 +173,10 @@ var bindRows = []bindRow{
 	{"Nums", "[]json.Number", queryTag("nums"), ""},
 	{"SParen", "[](string)", queryTag("sParen"), ""},
 	// An array.
-	{"UUIDPath", "uuid.UUID", pathTag("uuidPath"), reasonArray},
-	{"UUIDQuery", "uuid.UUID", queryTag("uuidQuery"), reasonArray},
-	{"UUIDHeader", "uuid.UUID", headerTag("X-UUID"), reasonArray},
-	{"PUUID", "*uuid.UUID", queryTag("pUUID"), reasonArray},
+	{"UUIDPath", "uuid.UUID", pathTag("uuidPath"), ""},
+	{"UUIDQuery", "uuid.UUID", queryTag("uuidQuery"), ""},
+	{"UUIDHeader", "uuid.UUID", headerTag("X-UUID"), ""},
+	{"PUUID", "*uuid.UUID", queryTag("pUUID"), ""},
 	{"MyID", "ID", queryTag("myID"), reasonArray},
 	{"Key", "[4]byte", queryTag("key"), reasonArray},
 	{"Pair", "[2]string", queryTag("pair"), reasonArray},
@@ -146,14 +190,14 @@ var bindRows = []bindRow{
 	{"Cost", "Price", queryTag("cost"), reasonStruct},
 	{"Stamped", "Stamp", queryTag("stamped"), reasonStruct},
 	{"Anon", "struct{A int}", queryTag("anon"), reasonStruct},
-	{"IPAddr", "netip.Addr", queryTag("ipAddr"), reasonStruct},
-	{"IPPrefix", "netip.Prefix", queryTag("ipPrefix"), reasonStruct},
-	{"IPAddrPort", "netip.AddrPort", queryTag("ipAddrPort"), reasonStruct},
+	{"IPAddr", "netip.Addr", queryTag("ipAddr"), ""},
+	{"IPPrefix", "netip.Prefix", queryTag("ipPrefix"), ""},
+	{"IPAddrPort", "netip.AddrPort", queryTag("ipAddrPort"), ""},
 	{"MyIPAddr", "MyAddr", queryTag("myIPAddr"), reasonStruct},
 	// A slice in a path parameter.
 	{"PathStrs", "[]string", pathTag("pathStrs"), reasonPathSlice},
 	{"PathTags", "Tags", pathTag("pathTags"), reasonPathSlice},
-	{"PathIP", "net.IP", pathTag("pathIP"), reasonPathSlice},
+	{"PathIP", "net.IP", pathTag("pathIP"), ""},
 	// A query or header slice whose element is not a string.
 	{"Ints", "[]int", queryTag("ints"), reasonSliceElem},
 	{"HInts", "[]int", headerTag("X-Ints"), reasonSliceElem},
@@ -162,7 +206,7 @@ var bindRows = []bindRow{
 	{"Runes", "[]rune", queryTag("runes"), reasonSliceElem},
 	{"PStrs", "[]*string", queryTag("pStrs"), reasonSliceElem},
 	{"Raw", "json.RawMessage", queryTag("raw"), reasonSliceElem},
-	{"IP", "net.IP", queryTag("ip"), reasonSliceElem},
+	{"IP", "net.IP", queryTag("ip"), ""},
 	{"HW", "net.HardwareAddr", queryTag("hw"), reasonSliceElem},
 	{"Mask", "net.IPMask", headerTag("X-Mask"), reasonSliceElem},
 	{"Times", "[]time.Time", queryTag("times"), reasonSliceElem},
@@ -289,7 +333,8 @@ func TestUnbindableParamRows(t *testing.T) {
 		if source == tagParam {
 			source = paramTypePath
 		}
-		want := fmt.Sprintf("is the %s parameter %s of type %s, which go-bricks cannot bind (%s), so a request that sends it gets a 400",
+		want := fmt.Sprintf("is the %s parameter %s of type %s, which go-bricks cannot bind (%s), so go-bricks v0.73.0+ refuses to start the service, "+
+			"and earlier versions answer 400 to a request that sends it",
 			source, param, r.goType, r.reason)
 		assert.True(t, strings.HasSuffix(got[0], want), "%s: %s", r.field, got[0])
 	}
@@ -396,12 +441,12 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 // not and behind a pointer or not, is left to issue 147, and an unexported
 // embed is skipped, as go-bricks skips it.
 func TestUnbindableParamTaggedEmbed(t *testing.T) {
-	extra := "\tuuid.UUID `query:\"id\"`\n\tScope `query:\"scope\"`\n\t*Cents `header:\"X-Cents\"`\n" +
+	extra := "\tuuid.UUID `query:\"id\"`\n\tHashD `query:\"raw\"`\n\tScope `query:\"scope\"`\n\t*Cents `header:\"X-Cents\"`\n" +
 		"\t*Address `query:\"addr\"`\n\tStamp `query:\"stamp\"`\n\tkey `query:\"key\"`\n"
 	ws := analyzeBindRows(t, nil, extra)
 	require.Len(t, ws, 1, "%v", ws)
-	assert.Contains(t, ws[0], `field UUID at `)
-	assert.Contains(t, ws[0], `is the query parameter "id" of type uuid.UUID, which go-bricks cannot bind (`+reasonArray+")")
+	assert.Contains(t, ws[0], `field HashD at `)
+	assert.Contains(t, ws[0], `is the query parameter "raw" of type HashD, which go-bricks cannot bind (`+reasonArray+")")
 }
 
 // TestUnbindableParamMarshalerRequest pins that a struct Marshaler request
@@ -504,5 +549,228 @@ func TestParamBindReasonEdges(t *testing.T) {
 		reason, known := paramBindReason(&c.s, paramTypeQuery, c.fb)
 		assert.Equal(t, c.reason, reason, c.name)
 		assert.Equal(t, c.known, known, c.name)
+	}
+}
+
+// TestTextParamSchemas pins what a parameter bound through UnmarshalText is
+// documented as: a string, registering nothing it is made of, unless it is a
+// well-known type, which keeps its own schema's leaf.
+func TestTextParamSchemas(t *testing.T) {
+	decls := `
+type Joined []Part
+
+type Part struct{ N int }
+
+func (j *Joined) UnmarshalText(b []byte) error { return nil }
+
+type Amount struct{ P Part }
+
+func (a *Amount) UnmarshalText(b []byte) error { return nil }
+
+type Decs []decimal.Decimal
+
+func (d *Decs) UnmarshalText(b []byte) error { return nil }
+
+type GReq[T any] struct {
+	V T ` + "`query:\"v\"`" + `
+}
+
+type Req struct {
+	J Joined     ` + "`query:\"j\"`" + `
+	A *Amount    ` + "`param:\"a\"`" + `
+	B big.Int    ` + "`query:\"b\"`" + `
+	U *uuid.UUID ` + "`query:\"u\"`" + `
+	D Decs       ` + "`param:\"d\"`" + `
+}
+
+func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+func (m *Module) g(req GReq[Amount], ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/a/:a/:d", m.a)
+	server.GET(hr, r, "/g", m.g)
+}
+`
+	a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": bindModuleHead + decls})
+	assert.Empty(t, a.Warnings())
+	assert.Equal(t, map[string]string{"J": "text:", "A": "text:", "B": "*big.Int", "U": "*uuid.UUID", "D": "text:"}, renders(t, a.typeRegistry["Req"]))
+	generic := 0
+	for name, ti := range a.typeRegistry {
+		assert.NotContains(t, []string{"Joined", "Part", "Amount"}, name)
+		if strings.HasPrefix(name, "GReq") {
+			generic++
+			assert.Equal(t, map[string]string{"V": "text:"}, renders(t, ti))
+		}
+	}
+	assert.Equal(t, 1, generic, "GReq[Amount] is registered")
+}
+
+// TestTextParamShadowedBuiltins pins that a method counts as UnmarshalText
+// only in Go's own byte and error: in a package declaring another type of
+// either name the signature is another one, so the parameter cannot bind,
+// whether the type declares the method or an embedded interface promotes it.
+// An alias of the builtin is the builtin.
+func TestTextParamShadowedBuiltins(t *testing.T) {
+	for _, tt := range []struct {
+		decl  string
+		binds bool
+	}{
+		{"", true},
+		{"type (\n\tbyte = a0\n\ta0 = a1\n\ta1 = a2\n\ta2 = a3\n\ta3 = a4\n\ta4 = a5\n\ta5 = a6\n\ta6 = a7\n\ta7 = a8\n\ta8 = uint8\n)", true},
+		{"type byte = narrow", true}, // narrow is a uint8 alias in one of its build-tagged files
+		{"type byte = uint8", true},
+		{"type (\n\tbyte = octet\n\toctet = uint8\n)", true},
+		{"import \"github.com/example/app/compat\"\n\ntype byte = compat.Octet", true},
+		{"import \"github.com/example/app/compat\"\n\ntype error = compat.Failure", true},
+		{"import \"github.com/example/app/compat\"\n\ntype byte = compat.Wide", false},
+		{"import \"example.com/elsewhere\"\n\ntype byte = elsewhere.Octet", true},
+		{"type byte uint16", false},
+		{"type byte = uint16", false},
+		{"type byte = struct{}", false},
+		{"type error interface{ Code() int }", false},
+	} {
+		t.Run(tt.decl, func(t *testing.T) {
+			a, _ := analyzeProjectRoutes(t, map[string]string{
+				"go.mod":           resolveGoMod,
+				"mod/types.go":     "package mod\n\n" + tt.decl + "\n",
+				"mod/narrow_a.go":  "//go:build windows\n\npackage mod\n\ntype narrow = uint16\n",
+				"mod/narrow_b.go":  "//go:build !windows\n\npackage mod\n\ntype narrow = uint8\n",
+				"compat/compat.go": "package compat\n\ntype (\n\tOctet = uint8\n\tFailure = error\n\tWide uint16\n)\n",
+				"mod/module.go": resolveModuleHead + `
+type Direct struct{ N int }
+
+func (d *Direct) UnmarshalText(p []byte) error { return nil }
+
+type Texter interface{ UnmarshalText(p []byte) error }
+
+type Embeds struct{ Texter }
+
+type Req struct {
+	D Direct ` + "`query:\"d\"`" + `
+	E Embeds ` + "`query:\"e\"`" + `
+}
+
+func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/a", m.a)
+}
+`,
+			})
+			if tt.binds {
+				assert.Empty(t, a.Warnings())
+				return
+			}
+			require.Len(t, a.Warnings(), 2)
+			for _, w := range a.Warnings() {
+				assert.Contains(t, w, "which go-bricks cannot bind ("+reasonStruct+")")
+			}
+		})
+	}
+}
+
+// TestTextParamThroughPointerNames pins that a parameter whose type is a name
+// for a pointer binds as what it points to does, while a defined type over a
+// type with UnmarshalText, which drops the method, does not, and neither does
+// an alias cycle, invalid Go that still parses.
+func TestTextParamThroughPointerNames(t *testing.T) {
+	decls := `
+type Hash [4]byte
+
+func (h *Hash) UnmarshalText(p []byte) error { return nil }
+
+type (
+	Alias   = *Hash
+	Chain   = Alias
+	Defined *Hash
+	Dropped Hash
+	Plain   = *Dropped
+	Loop    = *Loop
+)
+
+type Req struct {
+	A Alias   ` + "`query:\"a\"`" + `
+	C Chain   ` + "`param:\"c\"`" + `
+	D Defined ` + "`header:\"d\"`" + `
+	X Dropped ` + "`query:\"x\"`" + `
+	P Plain   ` + "`query:\"p\"`" + `
+	L Loop    ` + "`query:\"l\"`" + `
+}
+
+func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/a/:c", m.a)
+}
+`
+	a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": resolveModuleHead + decls})
+	got := renders(t, a.typeRegistry["Req"])
+	for _, name := range []string{"A", "C", "D"} {
+		assert.Equal(t, "text:", got[name], name)
+	}
+	unbindable := 0
+	for _, w := range a.Warnings() {
+		if strings.Contains(w, "which go-bricks cannot bind") {
+			unbindable++
+			assert.Contains(t, w, reasonArray)
+		}
+	}
+	assert.Equal(t, 2, unbindable, "X and P: %v", a.Warnings())
+}
+
+// TestTextParamTypeArgument pins that a generic request's parameter is judged
+// by its type argument, not by a package type named like the type parameter.
+func TestTextParamTypeArgument(t *testing.T) {
+	for _, tt := range []struct {
+		req   string
+		binds bool
+	}{
+		{"GReq[Bad]", false}, {"GReq[T]", true},
+		{"GReq[Same[Bad]]", false}, {"GReq[Same[T]]", true},
+		{"GReq[Ptr[Bad]]", false}, {"GReq[Ptr[T]]", true},
+		{"GReq[Box[Bad]]", true},
+		{"BadAlias", false}, {"GoodAlias", true},
+	} {
+		t.Run(tt.req, func(t *testing.T) {
+			a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": resolveModuleHead + `
+type T struct{ N int }
+
+func (t *T) UnmarshalText(p []byte) error { return nil }
+
+type Bad struct{ N int }
+
+type Same[T any] = T
+
+type Ptr[T any] *T
+
+type Box[T any] struct{ V T }
+
+func (b *Box[T]) UnmarshalText(p []byte) error { return nil }
+
+type BadAlias struct {
+	V Same[Bad] ` + "`query:\"v\"`" + `
+}
+
+type GoodAlias struct {
+	V Same[T] ` + "`query:\"v\"`" + `
+}
+
+type GReq[T any] struct {
+	V T ` + "`query:\"v\"`" + `
+}
+
+func (m *Module) a(req ` + tt.req + `, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/a", m.a)
+}
+`})
+			if tt.binds {
+				assert.Empty(t, a.Warnings())
+				return
+			}
+			require.Len(t, a.Warnings(), 1)
+			assert.Contains(t, a.Warnings()[0], "which go-bricks cannot bind ("+reasonStruct+")")
+		})
 	}
 }

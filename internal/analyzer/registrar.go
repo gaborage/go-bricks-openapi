@@ -71,8 +71,9 @@ func keyAt(name string, at token.Pos, scopes constScopes) declKey {
 }
 
 // groupCallArg narrows an expression to `<parent>.Group(arg)`, returning the
-// parent registrar identifier and the unresolved prefix argument.
-func groupCallArg(expr ast.Expr) (parent *ast.Ident, arg ast.Expr, ok bool) {
+// parent expression and the unresolved prefix argument. Whether the parent is
+// a registrar is the caller's to judge.
+func groupCallArg(expr ast.Expr) (parent, arg ast.Expr, ok bool) {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
 		return nil, nil, false
@@ -81,11 +82,7 @@ func groupCallArg(expr ast.Expr) (parent *ast.Ident, arg ast.Expr, ok bool) {
 	if !ok || sel.Sel.Name != groupMethodName || len(call.Args) < 1 {
 		return nil, nil, false
 	}
-	parent, ok = sel.X.(*ast.Ident)
-	if !ok {
-		return nil, nil, false
-	}
-	return parent, call.Args[0], true
+	return ast.Unparen(sel.X), call.Args[0], true
 }
 
 // bindingWrite is one variable a statement writes, with the expression it
@@ -324,7 +321,14 @@ type registrarTracker struct {
 	// captured holds registrars a closure reassigns: from the end of that
 	// closure on they are path-dependent whatever is assigned to them later.
 	captured map[declKey]bool
-	pending  []pendingWrite
+	// proven holds the variables known to be registrars by more than a Group
+	// method, which another type may have: those a caller handed a registrar,
+	// those declared as one (routeWalker.typedRegistrars), and those assigned
+	// a proven one (routeWalker.provenRegistrar). A
+	// variable keeps its type, so one such write settles it whatever becomes
+	// of its prefix.
+	proven  map[declKey]bool
+	pending []pendingWrite
 	// blocks gives each frame the scope the walk pushes for its node, so a
 	// function body's frame leaves the names its signature declares to the
 	// signature, as the walk's own chain does.
@@ -336,13 +340,17 @@ type registrarTracker struct {
 func newRegistrarTracker(body *ast.BlockStmt, outer map[string]binding, seed prefixMap) *registrarTracker {
 	root := &registrarFrame{scope: outer}
 	signature := constScopes(nil).push(outer)
+	proven := map[declKey]bool{}
 	for name, prefix := range seed {
-		root.set(keyAt(name, body.Pos(), signature), prefix)
+		key := keyAt(name, body.Pos(), signature)
+		root.set(key, prefix)
+		proven[key] = true
 	}
 	return &registrarTracker{
 		top:      root,
 		writes:   writePositions(body, outer),
 		captured: map[declKey]bool{},
+		proven:   proven,
 		blocks:   newFunctionBlocks(body, outer),
 	}
 }
@@ -598,6 +606,13 @@ func (v bindingView) registrar(ident *ast.Ident) (registrarPrefix, bool) {
 		return prefix, true
 	}
 	return v.shadowedRegistrar(ident)
+}
+
+// proven reports whether ident, at its own position, is a variable proven to be
+// a registrar (registrarTracker.proven). One that only hides a registrar of
+// the same name may be of any type.
+func (v bindingView) proven(ident *ast.Ident) bool {
+	return v.registrars.proven[keyAt(ident.Name, ident.Pos(), v.scopes)]
 }
 
 // shadowedRegistrar covers an identifier whose own declaration holds no

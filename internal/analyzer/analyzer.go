@@ -56,6 +56,11 @@ const (
 	groupMethodName        = "Group"
 	routeRegistrarTypeName = "RouteRegistrar"
 
+	// server.TenantOwnedGroup(registrar, prefix, policy) — a sub-router whose
+	// routes resolve their own tenant (go-bricks v0.73.0, ADR-164). Its prefix
+	// joins as a Group's does.
+	tenantOwnedGroupFuncName = "TenantOwnedGroup"
+
 	// RouteRegistrar.Add(method, path, handler, middleware...) — the raw route
 	// form. go-bricks v0.47 (#638) made it emit a RouteDescriptor so raw routes
 	// are discoverable alongside typed ones; recognized here as a bare route (no
@@ -868,6 +873,9 @@ type routeWalker struct {
 	// collectLocalNames). A bare call to one of these names binds to the
 	// local, never a same-named package-level function.
 	localNames map[string]bool
+	// shadows is where the walked body hides a name behind a local, so that
+	// a local named like the server import is not read as the package.
+	shadows shadowIndex
 	// nodes is the owning module's route-node set, shared with every walker
 	// of the module (see routeNodes).
 	nodes routeNodes
@@ -893,12 +901,15 @@ func (w *routeWalker) walkBody(body *ast.BlockStmt, seed prefixMap) {
 	}
 	outer := funcTypeBindings(w.signature, w.recvVar, body.Pos())
 	registrars := newRegistrarTracker(body, outer, seed)
+	maps.Copy(registrars.proven, w.typedRegistrars(body))
 	if w.localNames == nil {
 		w.localNames = map[string]bool{}
 	}
 	for name := range collectLocalNames(body) {
 		w.localNames[name] = true
 	}
+	w.shadows = newShadowIndex(&ast.FuncDecl{Body: body})
+	w.shadows.add(outer, body.End())
 	walkScoped(body, outer, func(n ast.Node, scopes constScopes) {
 		registrars.advance(n)
 		view := bindingView{scopes: scopes, registrars: registrars}
@@ -908,6 +919,33 @@ func (w *routeWalker) walkBody(body *ast.BlockStmt, seed prefixMap) {
 		}
 		w.recordBindings(n, view)
 	})
+}
+
+// typedRegistrars returns the variables body declares as server.RouteRegistrar:
+// the parameters of its closures, and var declarations with that type. Each
+// enters scope where scopeBindings puts it.
+func (w *routeWalker) typedRegistrars(body *ast.BlockStmt) map[declKey]bool {
+	typed := map[declKey]bool{}
+	add := func(names []*ast.Ident, t ast.Expr, from token.Pos) {
+		if !w.a.isRouteRegistrarType(t, w.serverAliases) {
+			return
+		}
+		for _, name := range names {
+			typed[declKey{name: name.Name, from: from}] = true
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch d := n.(type) {
+		case *ast.FuncLit:
+			for _, p := range d.Type.Params.List {
+				add(p.Names, p.Type, d.Body.Pos())
+			}
+		case *ast.ValueSpec:
+			add(d.Names, d.Type, d.End())
+		}
+		return true
+	})
+	return typed
 }
 
 // visitCall dispatches one call node to the route builders, falling through to
@@ -938,23 +976,35 @@ func (w *routeWalker) recordBindings(n ast.Node, view bindingView) {
 	// is read from the bindings in effect before the statement.
 	values := make([]registrarPrefix, len(writes))
 	traced := make([]bool, len(writes))
+	proven := make([]bool, len(writes))
 	for i := range writes {
 		values[i], traced[i] = w.writtenValue(writes[i].rhs, view)
+		proven[i] = w.provenRegistrar(writes[i].rhs, view)
 	}
 	for i := range writes {
 		key := keyAt(writes[i].lhs.Name, at, view.scopes)
 		if traced[i] || view.registrars.holds(key) {
 			view.registrars.assign(key, n.Pos(), at, values[i])
 		}
+		if proven[i] {
+			view.registrars.proven[key] = true
+		}
 	}
 }
 
-// writtenValue is the registrar binding an assigned expression carries: a
-// Group(...) call's composed prefix, or a known registrar's own binding.
-// traced is false for anything else, whose binding is untraced.
+// writtenValue is the registrar binding an expression carries, assigned or
+// passed as a registrar argument: the composed prefix of a Group(...) or
+// server.TenantOwnedGroup(...) call, or a known registrar's own binding,
+// parenthesized or not. A Group call counts on any variable, or on another
+// such call (r.Group("/a").Group("/b")). traced is false for anything else,
+// whose binding is untraced.
 func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value registrarPrefix, traced bool) {
-	if parent, arg, ok := groupCallArg(rhs); ok {
-		return w.groupBinding(parent, arg, view), true
+	rhs = ast.Unparen(rhs)
+	if parent, arg, ok := groupCallArg(rhs); ok && w.opensGroup(parent) {
+		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
+	}
+	if parent, arg, ok := w.tenantGroupArgs(rhs); ok {
+		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
 	}
 	if ident, ok := rhs.(*ast.Ident); ok {
 		if known, exists := view.registrar(ident); exists {
@@ -964,24 +1014,105 @@ func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value regist
 	return untracedPrefix(), false
 }
 
-// groupBinding is the accumulated prefix of `<parent>.Group(arg)`: the
-// parent's binding in effect at this position plus the resolved argument in
-// go-bricks' canonical prefix form (normalizeGroupPrefix), so the accumulated
-// prefix is canonical and joinRoutePath can join it to a route path. The
-// argument is resolved through the same lexical constant chain as a route
-// path, so a group opened on a function-local constant keeps its prefix. An
-// unresolvable arg (or an unresolved parent) still yields a registrar — with
-// resolved=false, so the routes registered on it fail loudly instead of losing
-// their prefix.
-func (w *routeWalker) groupBinding(parent *ast.Ident, arg ast.Expr, view bindingView) registrarPrefix {
-	// A parent the walk holds no binding for — a closure parameter under a
-	// fresh name, a package-level variable, a local not assigned a registrar —
-	// contributes an empty, resolved prefix. One that shadows a group
-	// registrar is untraced (see bindingView.shadowedRegistrar).
-	inherited := registrarPrefix{resolved: true}
-	if known, exists := view.registrar(parent); exists {
-		inherited = known
+// opensGroup reports whether a Group call on parent is read as opening a
+// group: parent is a variable, or itself opens one. A Group method on any
+// other expression (db.Model(x).Group("a")) is not a registrar's.
+func (w *routeWalker) opensGroup(parent ast.Expr) bool {
+	if _, isIdent := parent.(*ast.Ident); isIdent {
+		return true
 	}
+	if _, _, ok := w.tenantGroupArgs(parent); ok {
+		return true
+	}
+	outer, _, ok := groupCallArg(parent)
+	return ok && w.opensGroup(outer)
+}
+
+// isRegistrar reports whether expr is read as a registrar where nothing says
+// one is expected: a known one, or a call that surely opens a group
+// (provenRegistrar). writtenValue also reads a Group call on a variable the
+// walk holds no binding for, which is wrong here: slog.Group("http") is no
+// registrar, and neither is a group opened on a variable that holds such a
+// value.
+func (w *routeWalker) isRegistrar(expr ast.Expr, view bindingView) bool {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		_, known := view.registrar(ident)
+		return known
+	}
+	return w.provenRegistrar(expr, view)
+}
+
+// provenRegistrar reports whether expr is a registrar by more than a Group
+// method: a variable proven to be one (bindingView.proven), a
+// server.TenantOwnedGroup(...) call, or a Group(...) call on either.
+func (w *routeWalker) provenRegistrar(expr ast.Expr, view bindingView) bool {
+	expr = ast.Unparen(expr)
+	if ident, ok := expr.(*ast.Ident); ok {
+		return view.proven(ident)
+	}
+	if _, _, ok := w.tenantGroupArgs(expr); ok {
+		return true
+	}
+	parent, _, ok := groupCallArg(expr)
+	return ok && w.provenRegistrar(parent, view)
+}
+
+// registrarName names a registrar expression in a diagnostic: the variable,
+// or the call that opens an inline group.
+func registrarName(expr ast.Expr) string {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.CallExpr:
+		return types.ExprString(e.Fun)
+	default:
+		return ""
+	}
+}
+
+// tenantGroupArgs narrows an expression to
+// `server.TenantOwnedGroup(parent, prefix, policy)`, honoring an aliased
+// server import that no local hides, and returns the parent registrar and
+// prefix arguments.
+func (w *routeWalker) tenantGroupArgs(expr ast.Expr) (parent, prefix ast.Expr, ok bool) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) < 2 {
+		return nil, nil, false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != tenantOwnedGroupFuncName {
+		return nil, nil, false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || !w.a.aliasContains(w.serverAliases, pkg.Name, frameworkPkgServer) || w.shadows.shadows(pkg.Name, pkg.Pos()) {
+		return nil, nil, false
+	}
+	return call.Args[0], call.Args[1], true
+}
+
+// parentBinding is the binding of the registrar a group is opened on. An
+// identifier the walk holds no binding for — a closure parameter under a fresh
+// name, a package-level variable, a local not assigned a registrar —
+// contributes an empty, resolved prefix. One that shadows a group registrar is
+// untraced (see bindingView.shadowedRegistrar), and so is any other expression
+// writtenValue cannot follow.
+func (w *routeWalker) parentBinding(parent ast.Expr, view bindingView) registrarPrefix {
+	value, traced := w.writtenValue(parent, view)
+	if _, isIdent := ast.Unparen(parent).(*ast.Ident); isIdent && !traced {
+		return registrarPrefix{resolved: true}
+	}
+	return value
+}
+
+// groupBinding is the accumulated prefix of a group opened on a registrar
+// bound to inherited: that binding plus the resolved argument in go-bricks'
+// canonical prefix form (normalizeGroupPrefix), so the accumulated prefix is
+// canonical and joinRoutePath can join it to a route path. The argument is
+// resolved through the same lexical constant chain as a route path, so a group
+// opened on a function-local constant keeps its prefix. An unresolvable arg (or
+// an unresolved parent) still yields a registrar — with resolved=false, so the
+// routes registered on it fail loudly instead of losing their prefix.
+func (w *routeWalker) groupBinding(inherited registrarPrefix, arg ast.Expr, view bindingView) registrarPrefix {
 	value, resolved := resolvePathExpr(arg, view.scopes, w.constants)
 	return registrarPrefix{
 		path:     inherited.path + normalizeGroupPrefix(value),
@@ -1064,7 +1195,7 @@ func (w *routeWalker) routeFromCall(call *ast.CallExpr, view bindingView) *model
 	}
 
 	// Prepend the group prefix bound to the registrar argument (Args[1]).
-	prefix, recv := registrarPrefixFor(call.Args[1], view)
+	prefix, recv := w.registrarPrefixFor(call.Args[1], view)
 	if !prefix.resolved {
 		w.a.warnUnresolvedGroupPrefix(call.Pos(), "server."+shape.method, recv, prefix)
 		return nil
@@ -1130,44 +1261,32 @@ func (w *routeWalker) delegateSite(call *ast.CallExpr) string {
 }
 
 // addCallPrefix resolves a <registrar>.Add(...) call to its known group prefix.
-// It returns ok=false (silently) unless the call is `<ident>.Add(...)` and the
-// receiver ident is a known registrar at the call's position (the comma-ok
-// membership check is the registrar discriminator: a plain lookup returns "" for
-// both a prefix-less root registrar and an unrelated .Add on a map/slice/other
-// var, so only membership tells them apart). recv is the receiver var name, used
-// for warning text on a recognized-but-malformed registrar route.
-func addCallPrefix(call *ast.CallExpr, view bindingView) (prefix registrarPrefix, recv string, ok bool) {
+// It returns ok=false (silently) unless the receiver is surely a registrar at
+// the call's position (isRegistrar), a variable or a group opened inline: any
+// other .Add is a map's, a slice wrapper's or a WaitGroup's. recv names the
+// receiver (registrarName) in a warning on a malformed registrar route.
+func (w *routeWalker) addCallPrefix(call *ast.CallExpr, view bindingView) (prefix registrarPrefix, recv string, ok bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != addMethodName {
+	if !ok || sel.Sel.Name != addMethodName || !w.isRegistrar(sel.X, view) {
 		return registrarPrefix{}, "", false
 	}
-	ident, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return registrarPrefix{}, "", false
-	}
-	prefix, ok = view.registrar(ident)
-	if !ok {
-		return registrarPrefix{}, "", false
-	}
-	return prefix, ident.Name, true
+	prefix, _ = w.writtenValue(sel.X, view)
+	return prefix, registrarName(sel.X), true
 }
 
 // registrarPrefixFor resolves a route registration's registrar argument to the
 // group prefix in effect at the registration. The prefix is unresolved when the
-// argument names a group whose own prefix is unresolvable or path-dependent:
-// the route must be dropped as an Unresolved route rather than emitted at a
-// wrong path. A non-identifier argument, or an identifier naming no known
-// registrar, carries no prefix and is not a failure.
-func registrarPrefixFor(arg ast.Expr, view bindingView) (prefix registrarPrefix, recv string) {
-	ident, isIdent := arg.(*ast.Ident)
-	if !isIdent {
-		return registrarPrefix{resolved: true}, ""
+// argument names a group, or opens one inline, whose own prefix is unresolvable
+// or path-dependent: the route must be dropped as an Unresolved route rather
+// than emitted at a wrong path. An argument the walk cannot follow to a
+// registrar carries no prefix and is not a failure. recv names the registrar in
+// a diagnostic: the variable, or the call that opens an inline group.
+func (w *routeWalker) registrarPrefixFor(arg ast.Expr, view bindingView) (prefix registrarPrefix, recv string) {
+	recv = registrarName(arg)
+	if known, traced := w.writtenValue(arg, view); traced {
+		return known, recv
 	}
-	known, exists := view.registrar(ident)
-	if !exists {
-		return registrarPrefix{resolved: true}, ident.Name
-	}
-	return known, ident.Name
+	return registrarPrefix{resolved: true}, recv
 }
 
 // routeFromAddCall builds a bare route from a <registrar>.Add(method, path,
@@ -1177,7 +1296,7 @@ func registrarPrefixFor(arg ast.Expr, view bindingView) (prefix registrarPrefix,
 // so the emitted route has nil Request/Response — a bare route, matching what
 // the framework records in its RouteDescriptor at runtime.
 func (w *routeWalker) routeFromAddCall(call *ast.CallExpr, view bindingView) *models.Route {
-	group, recv, ok := addCallPrefix(call, view)
+	group, recv, ok := w.addCallPrefix(call, view)
 	if !ok {
 		return nil
 	}
@@ -1411,10 +1530,8 @@ func (w *routeWalker) recurseIntoPackageFunc(funcName string, call *ast.CallExpr
 func (w *routeWalker) seedFromCall(call *ast.CallExpr, idx int, paramName string, view bindingView) prefixMap {
 	seed := prefixMap{}
 	if paramName != "" && idx < len(call.Args) {
-		if argIdent, ok := call.Args[idx].(*ast.Ident); ok {
-			if prefix, known := view.registrar(argIdent); known {
-				seed[paramName] = prefix
-			}
+		if prefix, known := w.writtenValue(call.Args[idx], view); known {
+			seed[paramName] = prefix
 		}
 	}
 	return seed
@@ -1428,11 +1545,7 @@ func (w *routeWalker) seedFromCall(call *ast.CallExpr, idx int, paramName string
 // Calls without a registrar stay silent.
 func (w *routeWalker) warnIfRegistrarPassed(call *ast.CallExpr, target string, view bindingView) {
 	for _, arg := range call.Args {
-		ident, ok := arg.(*ast.Ident)
-		if !ok {
-			continue
-		}
-		if _, known := view.registrar(ident); known {
+		if w.isRegistrar(arg, view) {
 			w.a.addWarningf("skipping %s(...): it receives a route registrar but its routes could not be resolved (delegate type or method not found)",
 				target)
 			return
@@ -2113,8 +2226,9 @@ func lookupConst(name string, scopes constScopes, at token.Pos, pkgConsts map[st
 // normalizePath converts an Echo-style route path into OpenAPI 3.0 path
 // templating. It follows echo's DefaultRouter.Add: an unescaped ":" starts a
 // path parameter anywhere in a segment, its name running to the next "/"
-// (further colons included), and OpenAPI templates it with braces. An escaped
-// "\:" is a literal colon; echo drops the backslash, so the path does too.
+// (further colons included) or to an inline verb (paramNameEnd), and OpenAPI
+// templates it with braces. An escaped "\:" is a literal colon; echo drops the
+// backslash, so the path does too.
 // Everything else is preserved verbatim:
 //
 //	/users/:id             -> /users/{id}
@@ -2123,6 +2237,7 @@ func lookupConst(name string, scopes constScopes, at token.Pos, pkgConsts map[st
 //	/n/a:x:y               -> /n/a{x:y}
 //	/e/a\:x                -> /e/a:x
 //	/x/\:a:b               -> /x/:a{b}
+//	/orders/:id\:cancel    -> /orders/{id}:cancel
 //
 // A bare ":" with no name is left untouched (defensive — emitting "{}" would
 // produce an invalid template).
@@ -2147,7 +2262,7 @@ func normalizePath(path string) string {
 			b.WriteByte(':')
 			i++
 		case path[i] == ':':
-			name, _, _ := strings.Cut(path[i+1:], "/")
+			name := path[i+1 : paramNameEnd(path, i+1)]
 			if name == "" {
 				b.WriteByte(':')
 				continue

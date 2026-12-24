@@ -328,7 +328,7 @@ func TestGenericParamFieldsResolve(t *testing.T) {
 	}
 	if assert.Len(t, run.warnings, 1, "%v", run.warnings) {
 		assert.Contains(t, run.warnings[0], `field BQ at `)
-		assert.Contains(t, run.warnings[0], `is the query parameter "b" of type Box[int], which go-bricks cannot bind (a struct other than time.Time)`)
+		assert.Contains(t, run.warnings[0], `is the query parameter "b" of type Box[int], which go-bricks cannot bind (`+reasonStruct+")")
 	}
 }
 

@@ -206,20 +206,15 @@ func (a *ProjectAnalyzer) methodsInFile(file *ast.File, name string, m marshaler
 
 // visitMarshalerMethods calls visit for every method of name (receiver name
 // or *name) declared in file under one of the seven names, with whether its
-// signature is exact and whether its receiver is the pointer. The file's
-// imports are resolved once, and only when a candidate appears.
+// signature is exact and whether its receiver is the pointer.
 func (a *ProjectAnalyzer) visitMarshalerMethods(file *ast.File, name string, visit func(method string, exact, ptr bool)) {
-	var imports map[string]string
 	for _, decl := range file.Decls {
 		fd, sig := a.marshalerCandidate(decl, name)
 		if fd == nil {
 			continue
 		}
-		if imports == nil {
-			imports = a.fileImports(file)
-		}
 		_, ptr := ast.Unparen(fd.Recv.List[0].Type).(*ast.StarExpr)
-		visit(fd.Name.Name, matchMarshalerSignature(fd, sig, imports), ptr)
+		visit(fd.Name.Name, a.exactSignature(fd.Type, sig, file, a.fileSet.Position(file.Pos()).Filename), ptr)
 	}
 }
 
@@ -256,11 +251,58 @@ func (m marshalerMethods) with(method string, ptrOnly bool) marshalerMethods {
 	return m
 }
 
-// matchMarshalerSignature reports whether fd's parameters and results are
-// exactly sig's.
-func matchMarshalerSignature(fd *ast.FuncDecl, sig methodSignature, imports map[string]string) bool {
-	return matchTypes(fieldTypes(fd.Type.Params), sig.params, imports) &&
-		matchTypes(fieldTypes(fd.Type.Results), sig.results, imports)
+// exactSignature reports whether ft, a method's type written in file (at
+// path), is exactly sig's, in Go's own byte and error: a package that declares
+// another type of one of those names means that type by it. A receiver type
+// parameter so named (func (b *Box[byte]) ...) is read as the builtin, since
+// what it is depends on the instantiation and a method set is kept per
+// declared type (accepted residual).
+func (a *ProjectAnalyzer) exactSignature(ft *ast.FuncType, sig methodSignature, file *ast.File, path string) bool {
+	params, results := fieldTypes(ft.Params), fieldTypes(ft.Results)
+	imports := a.fileImports(file)
+	if !matchTypes(params, sig.params, imports) || !matchTypes(results, sig.results, imports) {
+		return false
+	}
+	return !slices.ContainsFunc(append(params, results...), func(t ast.Expr) bool {
+		if arr, ok := t.(*ast.ArrayType); ok {
+			t = arr.Elt
+		}
+		id, ok := t.(*ast.Ident)
+		return ok && !a.meansBuiltin(id.Name, file, path)
+	})
+}
+
+// meansBuiltin reports whether name, one of byte, uint8 and error written in
+// file (at path), can be the builtin type of that name: not declared in the
+// package, or declared as an alias that leads to it (type byte = uint8),
+// through the module's other packages too. One of several build-tagged
+// declarations doing so is enough, and an alias of a type outside the module,
+// which cannot be read, is taken at its word, as is a chain too long to follow.
+func (a *ProjectAnalyzer) meansBuiltin(name string, file *ast.File, path string) bool {
+	return a.leadsToBuiltin(name, name, file, path, maxNamedResolutionDepth)
+}
+
+// leadsToBuiltin is meansBuiltin for target, the type that name's alias chain
+// has reached, written in file (at path), with depth links left to follow.
+func (a *ProjectAnalyzer) leadsToBuiltin(name, target string, file *ast.File, path string, depth int) bool {
+	decls := a.localTypeDecls(target, file, path)
+	if len(decls) == 0 {
+		return target == name || (name != frameworkTypeError && (target == goTypeByte || target == goTypeUint8))
+	}
+	return depth == 0 || slices.ContainsFunc(decls, func(d typeDecl) bool {
+		if !d.spec.Assign.IsValid() {
+			return false
+		}
+		switch rhs := ast.Unparen(d.spec.Type).(type) {
+		case *ast.Ident:
+			return a.leadsToBuiltin(name, rhs.Name, d.file, d.path, depth-1)
+		case *ast.SelectorExpr:
+			site, typeName, inModule := a.inModuleTypeSite(a.typeShape(rhs).Name, d.file)
+			return !inModule || a.leadsToBuiltin(name, typeName, site.file, site.path, depth-1)
+		default:
+			return false
+		}
+	})
 }
 
 // matchTypes reports whether types has exactly one entry per predicate, each
@@ -564,7 +606,7 @@ func (a *ProjectAnalyzer) rhsMethodSet(rhs ast.Expr, c resolveCtx, keep bool, op
 
 // interfaceMethods returns the method set an interface literal declares
 // (#179): each of its methods under one of the seven names, exact when its
-// signature matches (matchTypes, through c's file's imports), and the
+// signature matches (exactSignature, in c's file), and the
 // methods of each interface it embeds, unioned at the interface's own depth.
 // An interface has no promotion depth, and identical methods from
 // overlapping embeds are one method, not an ambiguity (two that differ do
@@ -573,7 +615,6 @@ func (a *ProjectAnalyzer) rhsMethodSet(rhs ast.Expr, c resolveCtx, keep bool, op
 // interface from outside the module contributes nothing (accepted residual).
 func (a *ProjectAnalyzer) interfaceMethods(it *ast.InterfaceType, c resolveCtx, open []string) methodSet {
 	ms := methodSet{}
-	var imports map[string]string
 	for _, f := range it.Methods.List {
 		if len(f.Names) == 0 {
 			for name, e := range a.interfaceEmbedSet(f.Type, c, open) {
@@ -586,11 +627,7 @@ func (a *ProjectAnalyzer) interfaceMethods(it *ast.InterfaceType, c resolveCtx, 
 		if !known || !isFunc {
 			continue
 		}
-		if imports == nil {
-			imports = a.fileImports(c.file)
-		}
-		exact := matchTypes(fieldTypes(ft.Params), sig.params, imports) && matchTypes(fieldTypes(ft.Results), sig.results, imports)
-		ms.union(f.Names[0].Name, exact)
+		ms.union(f.Names[0].Name, a.exactSignature(ft, sig, c.file, c.path))
 	}
 	return ms
 }
@@ -707,18 +744,24 @@ func (a *ProjectAnalyzer) embedMethodSet(f *ast.Field, c resolveCtx, open []stri
 	}
 	via := s.Name
 	if s.Kind == models.ShapeInstantiation && s.Inst != nil {
-		// A generic embed promotes the methods declared on its generic
-		// receiver and on what its declaration names (issue 114).
-		via, s = s.Inst.Written, models.TypeShape{Kind: models.ShapeNamed, Name: s.Inst.Base}
+		via = s.Inst.Written
 	}
-	em := embedMethods{via: via, ptr: ptr}
-	switch {
-	case s.Kind != models.ShapeNamed:
-		em.set = methodSet{}
-	case strings.Contains(s.Name, "."):
-		em.set = a.qualifiedMethodSet(s.Name, c, true, open)
-	default:
-		em.set = a.methodSetOf(s.Name, c, true, open)
+	return embedMethods{via: via, ptr: ptr, set: a.namedMethodSet(s, c, open)}
+}
+
+// namedMethodSet returns the method set of the named type s names, written in
+// c's file: a local or qualified name's, or an Instantiation's, whose methods
+// are those declared on its generic receiver and on what its declaration names
+// (issue 114). Any other Shape has none.
+func (a *ProjectAnalyzer) namedMethodSet(s models.TypeShape, c resolveCtx, open []string) methodSet {
+	name := s.Name
+	if s.Kind == models.ShapeInstantiation && s.Inst != nil {
+		name = s.Inst.Base
+	} else if s.Kind != models.ShapeNamed {
+		return methodSet{}
 	}
-	return em
+	if strings.Contains(name, ".") {
+		return a.qualifiedMethodSet(name, c, true, open)
+	}
+	return a.methodSetOf(name, c, true, open)
 }

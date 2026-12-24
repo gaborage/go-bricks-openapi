@@ -13,7 +13,7 @@ import (
 	"github.com/gaborage/go-bricks-openapi/internal/models"
 )
 
-// TestRouteNodeKey pins the port of go-bricks v0.71.1's routeNodeKey: which
+// TestRouteNodeKey pins the port of go-bricks v0.75.0's routeNodeKey: which
 // method/path pairs echo treats as one route node.
 func TestRouteNodeKey(t *testing.T) {
 	tests := []struct {
@@ -28,6 +28,13 @@ func TestRouteNodeKey(t *testing.T) {
 		{"escaped colon stays literal", []string{`/e/a\:x`}, `GET /e/a\:x`},
 		{"wildcard truncation", []string{"/files/*", "/files/*rest", "/files/*/x"}, "GET /files/*"},
 		{"a star inside a param name does not truncate", []string{"/a/:x*y", "/a/:z"}, "GET /a/:"},
+		{"inline verb is part of the key", []string{`/x/:id\:cancel`, `/x/:uid\:cancel`}, `GET /x/:\:cancel`},
+		{"inline verb before more segments", []string{`/x/:id\:cancel/y`}, `GET /x/:\:cancel/y`},
+		{"two escaped colons after a name", []string{`/x/:id\:a\:b`}, `GET /x/:\:a\:b`},
+		{"no inline verb after a name holding a colon", []string{`/x/:a:b\:c`, "/x/:z"}, "GET /x/:"},
+		{"no inline verb after a name holding a star", []string{`/x/:a*b\:c`, "/x/:z"}, "GET /x/:"},
+		{"no inline verb when a parameter follows", []string{`/x/:a\:b:c`, "/x/:z"}, "GET /x/:"},
+		{"no inline verb when a star follows", []string{`/x/:a\:b*`, "/x/:z"}, "GET /x/:"},
 		{"missing leading slash", []string{"twin", "/twin"}, "GET /twin"},
 	}
 	for _, tt := range tests {
@@ -305,9 +312,12 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 	server.POST(hr, r, "/x", m.second)
 	server.GET(hr, r, "/e/a:x", m.first)
 	server.GET(hr, r, "/e/a\\:x", m.second)
+	server.GET(hr, r, "/v/:id", m.first)
+	server.GET(hr, r, "/v/:id\\:cancel", m.first)
+	server.GET(hr, r, "/v/:id\\:refund", m.second)
 }
 `)
-	assert.Len(t, routes, 4)
+	assert.Len(t, routes, 7)
 	assert.Empty(t, a.Warnings())
 }
 

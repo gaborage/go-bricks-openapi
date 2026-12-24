@@ -286,6 +286,12 @@ func (a *ProjectAnalyzer) resolveField(f *models.FieldInfo, field *ast.Field, as
 	c.env = env
 	c.st.inline, c.st.depth = f.ParamType == "" && !a.quietEmbeds, depth
 	r := a.resolveShape(f.Shape, c)
+	if f.ParamType != "" && a.paramBindsText(f.Shape, &r, f.ParamType, c) {
+		// The parameter travels as one text value, so nothing its type is
+		// made of registers or warns.
+		r = textParamShape(r)
+		c.st.first, c.st.refSites, c.st.refDirs = fieldFallback{}, map[string]pkgFile{}, map[string]string{}
+	}
 	f.Resolution = &r
 	a.fieldSites[f.Resolution] = fieldSite{
 		loc: a.fieldLoc(field), declared: types.ExprString(field.Type), refSites: c.st.refSites, refDirs: c.st.refDirs, first: c.st.first,

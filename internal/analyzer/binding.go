@@ -10,8 +10,10 @@ import (
 
 // Parameter binding (issue 121). go-bricks binds a request's path, query and
 // header parameters by reflect.Kind (setFieldValue, kindSetters and
-// isStringSliceType, as of v0.58.1), plus exactly time.Time, and answers 400 to
-// a request that sends a value of any other type. Such a parameter is still
+// isStringSliceType), plus exactly time.Time and, from v0.73.0, any other type
+// with an UnmarshalText method (bindsFromString; ADR-173). It refuses to
+// register a route whose request has a parameter of any other type; before
+// v0.73.0 it answered 400 to a request that sent one. Such a parameter is still
 // documented as before, but its field raises one warning, so --strict fails
 // on it. Only the request type's own top-level fields are checked, as
 // buildBindingPlan reads them, a tagged embedded non-struct type included:
@@ -21,12 +23,12 @@ import (
 // source and name, its type as written, and why go-bricks cannot bind it
 // (one of the reasons below).
 const unbindableParamWarning = "field %s at %s is the %s parameter %q of type %s, which go-bricks cannot bind (%s), " +
-	"so a request that sends it gets a 400"
+	"so go-bricks v0.73.0+ refuses to start the service, and earlier versions answer 400 to a request that sends it"
 
 // Why a parameter cannot bind.
 const (
-	reasonArray        = "an array"
-	reasonStruct       = "a struct other than time.Time"
+	reasonArray        = "an array with no UnmarshalText method"
+	reasonStruct       = "a struct other than time.Time with no UnmarshalText method"
 	reasonMap          = "a map"
 	reasonInterface    = "an interface"
 	reasonComplex      = "a complex number"
@@ -135,8 +137,10 @@ func (a *ProjectAnalyzer) warnUnbindableParam(field *ast.Field, site structSite)
 		return
 	}
 	c := newResolveCtx(site.file, site.path, true)
-	r := a.resolveShape(a.typeShape(field.Type), c)
-	if field.Names == nil && embedsStruct(&r, c.st.first) {
+	c.env = site.env
+	declared := a.typeShape(field.Type)
+	r := a.resolveShape(declared, c)
+	if field.Names == nil && embedsStruct(&r, c.st.first) || a.paramBindsText(declared, &r, source, c) {
 		return
 	}
 	reason, known := paramBindReason(&r, source, c.st.first)
@@ -207,6 +211,113 @@ func paramBindReason(r *models.TypeShape, source string, fb fieldFallback) (stri
 	default:
 		return kindReasons[k], true
 	}
+}
+
+// paramBindsText reports whether go-bricks v0.73.0+ binds a parameter through
+// its type's UnmarshalText: a type its kind does not bind (paramBindReason),
+// whose pointer has the method (setSpecialType), at any pointer depth. declared
+// is the type as written in c's file and r its Resolution. An interface is not
+// one: a pointer to it has no methods. A type the analyzer did not resolve far
+// enough to judge by kind gets no verdict here either.
+func (a *ProjectAnalyzer) paramBindsText(declared models.TypeShape, r *models.TypeShape, source string, c resolveCtx) bool {
+	reason, known := paramBindReason(r, source, c.st.first)
+	if !known || reason == "" || reason == reasonInterface {
+		return false
+	}
+	return a.typeBindsText(declared, c)
+}
+
+// typeBindsText reports whether s, a type as written in c's file, or what it
+// points to at any depth, has UnmarshalText.
+func (a *ProjectAnalyzer) typeBindsText(s models.TypeShape, c resolveCtx) bool {
+	for range maxBindingSteps {
+		arg, bound := c.env[s.Name]
+		switch {
+		case s.Kind == models.ShapePointer && s.Elem != nil:
+			s = *s.Elem
+		case s.Kind == models.ShapeNamed && bound:
+			// A generic struct's parameter of type T is its type argument's.
+			c = c.in(arg.site.file, arg.site.path)
+			c.env, s = arg.env, arg.shape
+		case s.Kind == models.ShapeStruct && s.Struct != nil && s.Struct.Literal != nil:
+			return a.promotedMethods(s.Struct.Literal, c, nil).bindsText()
+		default:
+			target, at, ok := a.nameTarget(s, c)
+			// A generic alias has no methods: its target's, under its
+			// arguments, are what counts.
+			if generic := s.Kind == models.ShapeInstantiation; (!ok || !generic) && a.namedMethodSet(s, c, nil).bindsText() {
+				return true
+			}
+			if !ok {
+				return false
+			}
+			s, c = target, at
+		}
+	}
+	return false
+}
+
+// maxBindingSteps bounds typeBindsText's walk of a parameter's type, whose
+// aliases can form a cycle: invalid Go that still parses.
+const maxBindingSteps = 4 * maxNamedResolutionDepth
+
+// nameTarget returns the type that a name, or an Instantiation, stands for,
+// with the context to read it in: an alias's target, whatever it is, and what
+// a defined pointer type is declared as, since the binder allocates what such
+// a parameter points to and binds that (type P = *Hash, type P *Hash). Any
+// other defined type has only its own methods, so ok is false for it.
+func (a *ProjectAnalyzer) nameTarget(s models.TypeShape, c resolveCtx) (models.TypeShape, resolveCtx, bool) {
+	var (
+		g   genericDecl
+		env typeEnv
+		ok  bool
+	)
+	switch s.Kind {
+	case models.ShapeInstantiation:
+		if g, ok = a.genericDeclOf(s.Inst, c); ok {
+			env = g.bind(s.Inst.Args, c)
+		}
+	case models.ShapeNamed:
+		g.spec, g.site, ok = a.typeSpecOf(s.Name, pkgFile{file: c.file, path: c.path})
+		ok = ok && g.spec.TypeParams == nil
+	default:
+	}
+	if !ok {
+		return models.TypeShape{}, c, false
+	}
+	target := a.typeShape(g.spec.Type)
+	c = c.in(g.site.file, g.site.path)
+	c.env = env
+	return target, c, g.spec.Assign.IsValid() || target.Kind == models.ShapePointer
+}
+
+// bindsText reports whether ms holds an UnmarshalText with the interface's
+// signature, on the value or the pointer: the binder's target is addressable.
+func (ms methodSet) bindsText() bool {
+	e, ok := ms[methodUnmarshalText]
+	return ok && e.exact && !e.ambiguous
+}
+
+// textParamShape is the Resolution of a parameter bound through UnmarshalText,
+// whose type resolved to r: a well-known type keeps its leaf, which the
+// generator types from its table, one of math/big's three taken behind a
+// pointer, where that table types it (pointerOnlyWellKnownLeaf). Any other is
+// a text leaf, a string that takes no validate keyword: the wire carries the
+// method's text, while the rules apply to the value decoded from it (max=2 on
+// a []string counts elements, not characters).
+func textParamShape(r models.TypeShape) models.TypeShape {
+	leaf := r
+	for leaf.Kind == models.ShapePointer && leaf.Elem != nil {
+		leaf = *leaf.Elem
+	}
+	if leaf.Kind != models.ShapeNamed || !models.WellKnownTypeNames[leaf.Name] {
+		return models.TypeShape{Kind: models.ShapeText}
+	}
+	m, _ := wellKnownMethodSet(leaf.Name, leaf.Name).marshaler(leaf.Name)
+	if r.Kind == models.ShapeNamed && m.ptrEncode() != "" {
+		return models.TypeShape{Kind: models.ShapePointer, Elem: &leaf}
+	}
+	return r
 }
 
 // pointerBindReason judges a pointer parameter by what it points to:
