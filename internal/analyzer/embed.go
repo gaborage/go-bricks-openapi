@@ -167,7 +167,7 @@ func (ec embedClassifier) declaresMarshaler(file *ast.File, path, name string) b
 			if !ok || genericRecvName(fd.Recv) != name {
 				continue
 			}
-			if sig, known := marshalerSignatures[fd.Name.Name]; known && ec.a.exactSignature(fd, sig, pf.file) {
+			if sig, known := marshalerSignatures[fd.Name.Name]; known && ec.a.exactSignature(fd.Type, sig, pf.file, pf.path) {
 				return true
 			}
 		}

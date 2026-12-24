@@ -594,29 +594,51 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 	a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": bindModuleHead + decls})
 	assert.Empty(t, a.Warnings())
 	assert.Equal(t, map[string]string{"J": "text:", "A": "text:", "B": "*big.Int", "U": "*uuid.UUID", "D": "text:"}, renders(t, a.typeRegistry["Req"]))
+	generic := 0
 	for name, ti := range a.typeRegistry {
 		assert.NotContains(t, []string{"Joined", "Part", "Amount"}, name)
 		if strings.HasPrefix(name, "GReq") {
+			generic++
 			assert.Equal(t, map[string]string{"V": "text:"}, renders(t, ti))
 		}
 	}
+	assert.Equal(t, 1, generic, "GReq[Amount] is registered")
 }
 
 // TestTextParamShadowedBuiltins pins that a method counts as UnmarshalText
-// only in Go's own byte and error: in a package declaring a type of either
-// name the signature is another one, so the parameter cannot bind.
+// only in Go's own byte and error: in a package declaring another type of
+// either name the signature is another one, so the parameter cannot bind,
+// whether the type declares the method or an embedded interface promotes it.
+// An alias of the builtin is the builtin.
 func TestTextParamShadowedBuiltins(t *testing.T) {
-	for _, decl := range []string{"", "type byte uint16", "type error interface{ Code() int }"} {
-		a, _ := analyzeProjectRoutes(t, map[string]string{
-			"go.mod":       resolveGoMod,
-			"mod/types.go": "package mod\n\n" + decl + "\n",
-			"mod/module.go": resolveModuleHead + `
-type Bad struct{ N int }
+	for _, tt := range []struct {
+		decl  string
+		binds bool
+	}{
+		{"", true},
+		{"type byte = uint8", true},
+		{"type (\n\tbyte = octet\n\toctet = uint8\n)", true},
+		{"type byte uint16", false},
+		{"type byte = uint16", false},
+		{"type byte = struct{}", false},
+		{"type error interface{ Code() int }", false},
+	} {
+		t.Run(tt.decl, func(t *testing.T) {
+			a, _ := analyzeProjectRoutes(t, map[string]string{
+				"go.mod":       resolveGoMod,
+				"mod/types.go": "package mod\n\n" + tt.decl + "\n",
+				"mod/module.go": resolveModuleHead + `
+type Direct struct{ N int }
 
-func (b *Bad) UnmarshalText(p []byte) error { return nil }
+func (d *Direct) UnmarshalText(p []byte) error { return nil }
+
+type Texter interface{ UnmarshalText(p []byte) error }
+
+type Embeds struct{ Texter }
 
 type Req struct {
-	B Bad ` + "`query:\"b\"`" + `
+	D Direct ` + "`query:\"d\"`" + `
+	E Embeds ` + "`query:\"e\"`" + `
 }
 
 func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
@@ -625,12 +647,15 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 	server.GET(hr, r, "/a", m.a)
 }
 `,
+			})
+			if tt.binds {
+				assert.Empty(t, a.Warnings())
+				return
+			}
+			require.Len(t, a.Warnings(), 2)
+			for _, w := range a.Warnings() {
+				assert.Contains(t, w, "which go-bricks cannot bind ("+reasonStruct+")")
+			}
 		})
-		if decl == "" {
-			assert.Empty(t, a.Warnings())
-			continue
-		}
-		require.Len(t, a.Warnings(), 1, decl)
-		assert.Contains(t, a.Warnings()[0], "which go-bricks cannot bind ("+reasonStruct+")", decl)
 	}
 }
