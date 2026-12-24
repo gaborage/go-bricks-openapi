@@ -214,7 +214,7 @@ func (a *ProjectAnalyzer) visitMarshalerMethods(file *ast.File, name string, vis
 			continue
 		}
 		_, ptr := ast.Unparen(fd.Recv.List[0].Type).(*ast.StarExpr)
-		visit(fd.Name.Name, a.exactSignature(fd, sig, file), ptr)
+		visit(fd.Name.Name, a.exactSignature(fd.Type, sig, file, a.fileSet.Position(file.Pos()).Filename), ptr)
 	}
 }
 
@@ -251,32 +251,44 @@ func (m marshalerMethods) with(method string, ptrOnly bool) marshalerMethods {
 	return m
 }
 
-// exactSignature reports whether fd, declared in file, has sig's signature
-// (matchMarshalerSignature) in Go's own byte and error: a package that
-// declares a type of one of those names means that type by it.
-func (a *ProjectAnalyzer) exactSignature(fd *ast.FuncDecl, sig methodSignature, file *ast.File) bool {
-	if !matchMarshalerSignature(fd, sig, a.fileImports(file)) {
+// exactSignature reports whether ft, a method's type written in file (at
+// path), is exactly sig's, in Go's own byte and error: a package that declares
+// another type of one of those names means that type by it. A receiver type
+// parameter so named (func (b *Box[byte]) ...) is read as the builtin, since
+// what it is depends on the instantiation and a method set is kept per
+// declared type (accepted residual).
+func (a *ProjectAnalyzer) exactSignature(ft *ast.FuncType, sig methodSignature, file *ast.File, path string) bool {
+	params, results := fieldTypes(ft.Params), fieldTypes(ft.Results)
+	imports := a.fileImports(file)
+	if !matchTypes(params, sig.params, imports) || !matchTypes(results, sig.results, imports) {
 		return false
 	}
-	path := a.fileSet.Position(file.Pos()).Filename
-	for _, t := range append(fieldTypes(fd.Type.Params), fieldTypes(fd.Type.Results)...) {
+	return !slices.ContainsFunc(append(params, results...), func(t ast.Expr) bool {
 		if arr, ok := t.(*ast.ArrayType); ok {
 			t = arr.Elt
 		}
-		if id, ok := t.(*ast.Ident); ok {
-			if _, _, _, shadowed := a.resolveLocalTypeSpec(file, path, id.Name); shadowed {
-				return false
-			}
-		}
-	}
-	return true
+		id, ok := t.(*ast.Ident)
+		return ok && !a.meansBuiltin(id.Name, file, path)
+	})
 }
 
-// matchMarshalerSignature reports whether fd's parameters and results are
-// exactly sig's.
-func matchMarshalerSignature(fd *ast.FuncDecl, sig methodSignature, imports map[string]string) bool {
-	return matchTypes(fieldTypes(fd.Type.Params), sig.params, imports) &&
-		matchTypes(fieldTypes(fd.Type.Results), sig.results, imports)
+// meansBuiltin reports whether name, one of byte, uint8 and error written in
+// file (at path), is the builtin type of that name: not declared in the
+// package, or declared as an alias that leads to it (type byte = uint8).
+func (a *ProjectAnalyzer) meansBuiltin(name string, file *ast.File, path string) bool {
+	target := name
+	for range maxNamedResolutionDepth {
+		ts, tf, tp, declared := a.resolveLocalTypeSpec(file, path, target)
+		if !declared {
+			return target == name || (name != frameworkTypeError && (target == goTypeByte || target == goTypeUint8))
+		}
+		id, ok := ast.Unparen(ts.Type).(*ast.Ident)
+		if !ok || !ts.Assign.IsValid() {
+			return false
+		}
+		target, file, path = id.Name, tf, tp
+	}
+	return false
 }
 
 // matchTypes reports whether types has exactly one entry per predicate, each
@@ -580,7 +592,7 @@ func (a *ProjectAnalyzer) rhsMethodSet(rhs ast.Expr, c resolveCtx, keep bool, op
 
 // interfaceMethods returns the method set an interface literal declares
 // (#179): each of its methods under one of the seven names, exact when its
-// signature matches (matchTypes, through c's file's imports), and the
+// signature matches (exactSignature, in c's file), and the
 // methods of each interface it embeds, unioned at the interface's own depth.
 // An interface has no promotion depth, and identical methods from
 // overlapping embeds are one method, not an ambiguity (two that differ do
@@ -589,7 +601,6 @@ func (a *ProjectAnalyzer) rhsMethodSet(rhs ast.Expr, c resolveCtx, keep bool, op
 // interface from outside the module contributes nothing (accepted residual).
 func (a *ProjectAnalyzer) interfaceMethods(it *ast.InterfaceType, c resolveCtx, open []string) methodSet {
 	ms := methodSet{}
-	var imports map[string]string
 	for _, f := range it.Methods.List {
 		if len(f.Names) == 0 {
 			for name, e := range a.interfaceEmbedSet(f.Type, c, open) {
@@ -602,11 +613,7 @@ func (a *ProjectAnalyzer) interfaceMethods(it *ast.InterfaceType, c resolveCtx, 
 		if !known || !isFunc {
 			continue
 		}
-		if imports == nil {
-			imports = a.fileImports(c.file)
-		}
-		exact := matchTypes(fieldTypes(ft.Params), sig.params, imports) && matchTypes(fieldTypes(ft.Results), sig.results, imports)
-		ms.union(f.Names[0].Name, exact)
+		ms.union(f.Names[0].Name, a.exactSignature(ft, sig, c.file, c.path))
 	}
 	return ms
 }
