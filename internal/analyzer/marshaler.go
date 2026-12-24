@@ -274,7 +274,9 @@ func (a *ProjectAnalyzer) exactSignature(ft *ast.FuncType, sig methodSignature, 
 
 // meansBuiltin reports whether name, one of byte, uint8 and error written in
 // file (at path), is the builtin type of that name: not declared in the
-// package, or declared as an alias that leads to it (type byte = uint8).
+// package, or declared as an alias that leads to it (type byte = uint8),
+// through the module's other packages too. An alias of a type outside the
+// module cannot be read, so the name is taken at its word.
 func (a *ProjectAnalyzer) meansBuiltin(name string, file *ast.File, path string) bool {
 	target := name
 	for range maxNamedResolutionDepth {
@@ -282,11 +284,21 @@ func (a *ProjectAnalyzer) meansBuiltin(name string, file *ast.File, path string)
 		if !declared {
 			return target == name || (name != frameworkTypeError && (target == goTypeByte || target == goTypeUint8))
 		}
-		id, ok := ast.Unparen(ts.Type).(*ast.Ident)
-		if !ok || !ts.Assign.IsValid() {
+		if !ts.Assign.IsValid() {
 			return false
 		}
-		target, file, path = id.Name, tf, tp
+		switch rhs := ast.Unparen(ts.Type).(type) {
+		case *ast.Ident:
+			target, file, path = rhs.Name, tf, tp
+		case *ast.SelectorExpr:
+			site, typeName, inModule := a.inModuleTypeSite(a.typeShape(rhs).Name, tf)
+			if !inModule {
+				return true
+			}
+			target, file, path = typeName, site.file, site.path
+		default:
+			return false
+		}
 	}
 	return false
 }

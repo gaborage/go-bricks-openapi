@@ -873,6 +873,9 @@ type routeWalker struct {
 	// collectLocalNames). A bare call to one of these names binds to the
 	// local, never a same-named package-level function.
 	localNames map[string]bool
+	// shadows is where the walked body hides a name behind a local, so that
+	// a local named like the server import is not read as the package.
+	shadows shadowIndex
 	// nodes is the owning module's route-node set, shared with every walker
 	// of the module (see routeNodes).
 	nodes routeNodes
@@ -904,6 +907,8 @@ func (w *routeWalker) walkBody(body *ast.BlockStmt, seed prefixMap) {
 	for name := range collectLocalNames(body) {
 		w.localNames[name] = true
 	}
+	w.shadows = newShadowIndex(&ast.FuncDecl{Body: body})
+	w.shadows.add(outer, body.End())
 	walkScoped(body, outer, func(n ast.Node, scopes constScopes) {
 		registrars.advance(n)
 		view := bindingView{scopes: scopes, registrars: registrars}
@@ -1023,7 +1028,8 @@ func registrarName(expr ast.Expr) string {
 
 // tenantGroupArgs narrows an expression to
 // `server.TenantOwnedGroup(parent, prefix, policy)`, honoring an aliased
-// server import, and returns the parent registrar and prefix arguments.
+// server import that no local hides, and returns the parent registrar and
+// prefix arguments.
 func (w *routeWalker) tenantGroupArgs(expr ast.Expr) (parent, prefix ast.Expr, ok bool) {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok || len(call.Args) < 2 {
@@ -1034,7 +1040,7 @@ func (w *routeWalker) tenantGroupArgs(expr ast.Expr) (parent, prefix ast.Expr, o
 		return nil, nil, false
 	}
 	pkg, ok := sel.X.(*ast.Ident)
-	if !ok || !w.a.aliasContains(w.serverAliases, pkg.Name, frameworkPkgServer) {
+	if !ok || !w.a.aliasContains(w.serverAliases, pkg.Name, frameworkPkgServer) || w.shadows.shadows(pkg.Name, pkg.Pos()) {
 		return nil, nil, false
 	}
 	return call.Args[0], call.Args[1], true
