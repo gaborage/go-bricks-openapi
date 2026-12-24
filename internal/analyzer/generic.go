@@ -46,7 +46,7 @@ func (a *ProjectAnalyzer) populateInstantiationRequest(h *handlerAnalysis, astFi
 	r := a.resolveShape(a.typeShape(pointee(h.requestExpr)), c)
 	if inst := a.instanceOf(r); inst != nil {
 		site := structSite{st: inst.st, pkg: inst.decl.site.file.Name.Name, file: inst.decl.site.file, path: inst.decl.site.path, env: inst.env}
-		a.warnUnbindableSite(site)
+		a.warnUnbindableSite(site, h.requestType)
 		ti := a.registerInstantiation(inst, 0)
 		if ti == nil {
 			return false

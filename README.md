@@ -162,13 +162,13 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 
 | Directive | Arguments | Effect |
 | --- | --- | --- |
-| `//openapi:public` | none | Emits `security: []` for that operation. By default every operation carries the tenant security scheme; a route that needs no auth (health checks, login, webhooks) opts out this way. go-bricks itself has no per-route tenant opt-out API as of v0.71.1. |
+| `//openapi:public` | none | Emits `security: []` for that operation. By default every operation carries the tenant security scheme; a route that needs no auth (health checks, login, webhooks) opts out this way. go-bricks itself has no per-route tenant opt-out API as of v0.75.0; a route family that resolves its own tenant (`server.TenantOwnedGroup`, v0.73.0+) keeps the default scheme (see "Known limitations"). |
 | `//openapi:errors` | a single-line, comma-separated list of status codes (400–599); whitespace after commas is tolerated | Adds one error response per code, referencing the same error envelope the route's `400`/`500` use, described with the canonical HTTP status text. |
 | `//openapi:meta` | exactly one type name, `Name` or `pkg.Name`, resolved in the file holding the registration (its package, or its imports) to a struct declared in this module | Documents the meta keys a `server.ResultWithMeta[T]` handler supplies (go-bricks types its `Meta` as `map[string]any`). The struct is emitted as an ordinary component, and the success envelope's `meta` becomes `allOf: [<the framework's timestamp/traceId object>, {$ref: <Type>}]`; `data` is unchanged, and a route without the directive keeps the two-key `meta`. It is not applied, with a warning, when the type is generic, does not resolve to a struct of this module, or is a Marshaler type; when the handler does not return `server.ResultWithMeta[T]` or `*server.ResultWithMeta[T]` (a `Result[T]`, `NoContentResult`, bare payload, unresolvable handler or raw `Add` route); on a `WithRawResponse()` route or a `204` route, which send no envelope `meta`, and on a JOSE route, whose `meta` is sealed (not documented); and when the struct declares, directly or through an embedded struct, a property named `timestamp` or `traceId`, keys go-bricks always writes itself. Repeated lines naming one type collapse, the first line's spelling naming the component (an alias names the type it aliases; a defined type is a type of its own); lines naming two types warn and neither applies. A refused directive adds no component. |
 | `//openapi:schema` | a type, exactly `string`, `integer`, `number` or `boolean`, and an optional format token copied verbatim (`//openapi:schema string decimal`) | States the wire schema of a Marshaler type the project declares (a Stated schema). In every JSON body position (field, pointer field, slice item, map value, nested container, `Result[T]` payload, request body) the type is documented as exactly `{type: <type>}` plus `format` when given, inline with no component, instead of `{}`; a pointer field adds `nullable: true`, a `Result[*T]` payload does not. Its Marshaler warning is not raised, and its routes count as typed. `validate` keywords stay dropped (a slice's or map's cardinality and `required` are kept) and `example:` is converted to the stated type, dropped when it has no valid form in it. Path, query and header parameters and JOSE routes are unchanged. It has no effect, with a warning, on a type that is not a Marshaler type, on a generic type, on a plain alias (state it on the aliased type, whose Stated schema the alias uses), on a type with an encode-side method (`MarshalJSON`, `MarshalJSONTo`, `MarshalText`, `AppendText`) outside its value method set, and on a type that encodes as text both ways stated as anything but `string`. An alias that is itself a marshal-method receiver takes its own directive; a defined type over the type and a struct embedding it do not inherit it. Repeated identical lines collapse; lines that differ, in one doc comment or across build-tagged declarations of the type, warn and none applies. |
 
-Every operation keeps its unconditional `400`/`500` responses (plus `401`/`415`
-on JOSE routes); a declared code that is already present is deduplicated
+Every operation keeps its unconditional `400`/`500` responses (plus `413` when it
+has a request body, and `401`/`413`/`415` on JOSE routes); a declared code that is already present is deduplicated
 silently.
 
 ### Inferred error responses
@@ -246,7 +246,7 @@ nested Go module, is not.
   inherit that requirement.
 - Targets **GoBricks v0.45.0+** projects — v0.45.0 is the release that hid
   the echo dependency behind go-bricks boundary types — verified through
-  **v0.71.1**. `doctor` fails below the floor; `generate` warns and fails
+  **v0.75.0**. `doctor` fails below the floor; `generate` warns and fails
   only under `--strict`.
 
 ## Known limitations
@@ -340,9 +340,23 @@ nested Go module, is not.
   whatever it is made of. A parameter whose type is not resolved (an
   out-of-module type outside the well-known table, or a generic type outside
   the module) keeps its own warning and gets no binding warning, and `UnmarshalText`
-  promoted from such a type is not seen, so its embedding struct warns. Only
-  the request type's own fields are checked, an embedded non-struct type with
-  a parameter tag (``uuid.UUID `query:"id"` ``) included.
+  promoted from such a type is not seen, so its embedding struct warns.
+- Only a top-level field of the request type, or one promoted from an embedded
+  struct, is a parameter. go-bricks v0.73.0+ also refuses to start a service
+  whose request type carries a `param`, `query` or `header` tag it would never
+  bind, and each such tag is a warning: on a field of a nested struct, reached
+  through a slice, array or map element or a `json:"-"` field too; on an
+  unexported field; on an embedded struct (``Paging `query:"p"` ``) with no
+  `UnmarshalText`; on a field promoted through an embedded pointer to an
+  unexported type (`*paging`); and on a promoted field that another field of
+  the same Go name hides. The warning names the request type and the Go path
+  (`Filter[].Limit`). A field gets one warning however many request types
+  reach it, so fixing one may show another. Tags inside a type the analyzer
+  cannot read are not seen. Before v0.73.0 go-bricks started, and bound
+  neither such a field nor a parameter promoted from an embedded struct on
+  every request: a value embed's query parameter, for example, bound on a
+  `GET` sent with `Content-Type: application/json` and was empty without it. A
+  promoted parameter is documented whatever the version.
 - The binding warning follows the v0.73.0+ binder, so on earlier versions it
   does not warn on a parameter that binds only through `UnmarshalText`
   (`uuid.UUID`), which they answer 400 to.
@@ -351,6 +365,12 @@ nested Go module, is not.
   string is not assignable to type main.Scope`) instead of binding; from v0.58.1
   it binds. The binding warning follows the v0.58.1+ binder, so it does not
   warn on such a parameter.
+- The `413` of a route with a request body follows go-bricks v0.73.0+
+  (`BODY_TOO_LARGE`), and a JOSE route's v0.56.0+ (`JOSE_BODY_TOO_LARGE`). A
+  request whose `Content-Length` is over `server.bodylimit` is refused before
+  the route is reached, in the standard `ErrorResponse` envelope, so on a
+  `WithRawResponse()` or JOSE route the `413` is documented as `anyOf` that
+  envelope and the route's own.
 - An inline verb, a `\:` after a path parameter's name (`/orders/:id\:cancel`),
   ends the name and is documented as `/orders/{id}:cancel`, a route of its own
   beside `/orders/{id}`, as go-bricks v0.73.0+ serves it. Earlier versions read

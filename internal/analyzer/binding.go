@@ -1,9 +1,7 @@
 package analyzer
 
 import (
-	"fmt"
 	"go/ast"
-	"go/types"
 
 	"github.com/gaborage/go-bricks-openapi/internal/models"
 )
@@ -15,15 +13,7 @@ import (
 // register a route whose request has a parameter of any other type; before
 // v0.73.0 it answered 400 to a request that sent one. Such a parameter is still
 // documented as before, but its field raises one warning, so --strict fails
-// on it. Only the request type's own top-level fields are checked, as
-// buildBindingPlan reads them, a tagged embedded non-struct type included:
-// an embedded struct, tagged or not, is not (issue 147).
-
-// unbindableParamWarning names the field, its position, the parameter's
-// source and name, its type as written, and why go-bricks cannot bind it
-// (one of the reasons below).
-const unbindableParamWarning = "field %s at %s is the %s parameter %q of type %s, which go-bricks cannot bind (%s), " +
-	"so go-bricks v0.73.0+ refuses to start the service, and earlier versions answer 400 to a request that sends it"
+// on it. Which tagged fields are parameters at all is tag_walk.go's.
 
 // Why a parameter cannot bind.
 const (
@@ -37,6 +27,12 @@ const (
 	reasonPathSlice    = "a slice in a path parameter"
 	reasonSliceElem    = "a slice whose element is not a string"
 	reasonPointerSlice = "a pointer to a slice"
+
+	// Reasons about where the field is, not its type (tag_walk.go).
+	reasonNested          = "a field of a nested struct: only top-level and embedded fields bind"
+	reasonUnexported      = "an unexported field"
+	reasonUnexportedEmbed = "promoted through an embedded pointer to an unexported type"
+	reasonHidden          = "hidden by another field of the same name"
 )
 
 // binderKind is the class of reflect.Kind go-bricks' binder dispatches a
@@ -105,50 +101,8 @@ var wellKnownBinderKinds = map[string]binderKind{
 // request that is no struct of the module is not checked.
 func (a *ProjectAnalyzer) warnUnbindableParams(ti *models.TypeInfo, astFile *ast.File, filePath string) {
 	if site, ok := a.payloadStructSite(ti, astFile, filePath); ok {
-		a.warnUnbindableSite(site)
+		a.warnUnbindableSite(site, ti.Name)
 	}
-}
-
-// warnUnbindableSite checks the parameters of the request struct declared at
-// site, a named struct or an anonymous request's literal, before its fields
-// are extracted (warnUnbindableParams).
-func (a *ProjectAnalyzer) warnUnbindableSite(site structSite) {
-	if site.st.Fields == nil {
-		return
-	}
-	for _, field := range site.st.Fields.List {
-		a.warnUnbindableParam(field, site)
-	}
-}
-
-// warnUnbindableParam raises the binding warning for one field of a request
-// struct declared at site, as buildBindingPlan reads it: an exported field
-// with a param, query or header tag (the analyzer's source, the last of the
-// three present). Its type is resolved as a parameter is, in site's file,
-// its parentheses shed by typeShape: reflect sees (int) as int and *(string)
-// as *string. An embedded struct, or a pointer to one, is left to issue 147.
-func (a *ProjectAnalyzer) warnUnbindableParam(field *ast.Field, site structSite) {
-	name := paramFieldName(field)
-	if name == "" || field.Tag == nil {
-		return
-	}
-	source, param := a.parseParameterTags(unquoteLiteral(field.Tag.Value))
-	if source == "" {
-		return
-	}
-	c := newResolveCtx(site.file, site.path, true)
-	c.env = site.env
-	declared := a.typeShape(field.Type)
-	r := a.resolveShape(declared, c)
-	if field.Names == nil && embedsStruct(&r, c.st.first) || a.paramBindsText(declared, &r, source, c) {
-		return
-	}
-	reason, known := paramBindReason(&r, source, c.st.first)
-	if !known || reason == "" {
-		return
-	}
-	loc := a.fieldLoc(field)
-	a.setBindingWarning(loc, fmt.Sprintf(unbindableParamWarning, name, loc, source, param, types.ExprString(field.Type), reason))
 }
 
 // setBindingWarning makes msg the one warning of the field declared at loc,
@@ -166,34 +120,6 @@ func (a *ProjectAnalyzer) setBindingWarning(loc, msg string) {
 	}
 	a.fieldWarnings[loc] = len(a.warnings)
 	a.warnings = append(a.warnings, msg)
-}
-
-// paramFieldName is the name buildBindingPlan reads a field under: the first
-// exported name it declares, or an embedded field's type name, and "" when
-// that is unexported, as go-bricks skips the field.
-func paramFieldName(field *ast.Field) string {
-	if field.Names == nil {
-		if name := embeddedFieldName(field.Type); ast.IsExported(name) {
-			return name
-		}
-		return ""
-	}
-	for _, n := range field.Names {
-		if n.IsExported() {
-			return n.Name
-		}
-	}
-	return ""
-}
-
-// embedsStruct reports whether an embedded field's resolved type r is a
-// struct, at any pointer depth: go-bricks binds such an embed as one field,
-// and judging it is issue 147's.
-func embedsStruct(r *models.TypeShape, fb fieldFallback) bool {
-	for r != nil && r.Kind == models.ShapePointer {
-		r = r.Elem
-	}
-	return binderKindOf(r, fb) == kindStruct
 }
 
 // paramBindReason reports why go-bricks cannot bind a parameter of resolved

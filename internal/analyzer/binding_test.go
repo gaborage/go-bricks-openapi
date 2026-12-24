@@ -97,11 +97,7 @@ type Box[T any] struct {
 
 type Paging struct {
 	Page int   ` + "`query:\"page\"`" + `
-	Size []int ` + "`query:\"size\"`" + `
-}
-
-type Inner struct {
-	IDs []int ` + "`query:\"ids\"`" + `
+	Size []string ` + "`query:\"size\"`" + `
 }
 
 type key [4]byte
@@ -264,10 +260,6 @@ type EmbedPtr struct {
 	*Paging
 }
 
-type EmbedTagged struct {
-	Paging ` + "`query:\"paging\"`" + `
-}
-
 func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
 func (m *Module) b(req *Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
 func (m *Module) ev(req EmbedValue, ctx server.HandlerContext) (server.Result[int], server.IAPIError) {
@@ -276,16 +268,12 @@ func (m *Module) ev(req EmbedValue, ctx server.HandlerContext) (server.Result[in
 func (m *Module) ep(req EmbedPtr, ctx server.HandlerContext) (server.Result[int], server.IAPIError) {
 	return server.Result[int]{}, nil
 }
-func (m *Module) et(req EmbedTagged, ctx server.HandlerContext) (server.Result[int], server.IAPIError) {
-	return server.Result[int]{}, nil
-}
 
 func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
 	server.GET(hr, r, "/a", m.a)
 	server.GET(hr, r, "/b", m.b)
 	server.GET(hr, r, "/embed-value", m.ev)
 	server.GET(hr, r, "/embed-ptr", m.ep)
-	server.GET(hr, r, "/embed-tagged", m.et)
 }
 `
 }
@@ -383,12 +371,11 @@ func TestUnbindableParamOneWarning(t *testing.T) {
 	assert.Len(t, ws, len(rows)+4, "%v", ws)
 }
 
-// TestUnbindableParamScope pins decision 8: only the request type's own
-// top-level fields are checked. A promoted parameter of an untagged value
-// or pointer embed, a tagged embed, a nested struct's tagged field and a body
-// field of an unbindable type raise no binding warning (nor any other).
+// TestUnbindableParamScope pins what raises no binding warning (nor any
+// other): a bindable parameter promoted from a value or pointer embed, and a
+// body field of an unbindable type.
 func TestUnbindableParamScope(t *testing.T) {
-	ws := analyzeBindRows(t, nil, "\tIn Inner `json:\"in\"`\n\tBody map[string]int `json:\"body\"`\n")
+	ws := analyzeBindRows(t, nil, "\tBody map[string]int `json:\"body\"`\n")
 	assert.Empty(t, ws)
 }
 
@@ -435,18 +422,21 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 	assert.Equal(t, got[0], got[1])
 }
 
-// TestUnbindableParamTaggedEmbed pins that an embedded non-struct type with
-// a parameter tag, which buildBindingPlan binds as one field named for its
-// type, is judged like a named field, while an embedded struct, tagged or
-// not and behind a pointer or not, is left to issue 147, and an unexported
-// embed is skipped, as go-bricks skips it.
+// TestUnbindableParamTaggedEmbed pins that a tagged embed, which go-bricks
+// binds as one field named for its type, is judged like a named field: a
+// struct with no UnmarshalText cannot bind, behind a pointer or not, and
+// neither can an embed of an unexported type.
 func TestUnbindableParamTaggedEmbed(t *testing.T) {
 	extra := "\tuuid.UUID `query:\"id\"`\n\tHashD `query:\"raw\"`\n\tScope `query:\"scope\"`\n\t*Cents `header:\"X-Cents\"`\n" +
 		"\t*Address `query:\"addr\"`\n\tStamp `query:\"stamp\"`\n\tkey `query:\"key\"`\n"
 	ws := analyzeBindRows(t, nil, extra)
-	require.Len(t, ws, 1, "%v", ws)
-	assert.Contains(t, ws[0], `field HashD at `)
-	assert.Contains(t, ws[0], `is the query parameter "raw" of type HashD, which go-bricks cannot bind (`+reasonArray+")")
+	require.Len(t, ws, 4, "%v", ws)
+	for i, want := range [][2]string{
+		{"HashD", reasonArray}, {"Address", reasonStruct}, {"Stamp", reasonStruct}, {"key", reasonUnexported},
+	} {
+		assert.Contains(t, ws[i], "field "+want[0]+" at ")
+		assert.Contains(t, ws[i], "which go-bricks cannot bind ("+want[1]+")")
+	}
 }
 
 // TestUnbindableParamMarshalerRequest pins that a struct Marshaler request
