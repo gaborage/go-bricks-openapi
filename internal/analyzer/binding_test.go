@@ -657,3 +657,87 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 		})
 	}
 }
+
+// TestTextParamThroughPointerNames pins that a parameter whose type is a name
+// for a pointer binds as what it points to does, while a defined type over a
+// type with UnmarshalText, which drops the method, does not, and neither does
+// an alias cycle, invalid Go that still parses.
+func TestTextParamThroughPointerNames(t *testing.T) {
+	decls := `
+type Hash [4]byte
+
+func (h *Hash) UnmarshalText(p []byte) error { return nil }
+
+type (
+	Alias   = *Hash
+	Chain   = Alias
+	Defined *Hash
+	Dropped Hash
+	Plain   = *Dropped
+	Loop    = *Loop
+)
+
+type Req struct {
+	A Alias   ` + "`query:\"a\"`" + `
+	C Chain   ` + "`param:\"c\"`" + `
+	D Defined ` + "`header:\"d\"`" + `
+	X Dropped ` + "`query:\"x\"`" + `
+	P Plain   ` + "`query:\"p\"`" + `
+	L Loop    ` + "`query:\"l\"`" + `
+}
+
+func (m *Module) a(req Req, ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/a/:c", m.a)
+}
+`
+	a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": resolveModuleHead + decls})
+	got := renders(t, a.typeRegistry["Req"])
+	for _, name := range []string{"A", "C", "D"} {
+		assert.Equal(t, "text:", got[name], name)
+	}
+	unbindable := 0
+	for _, w := range a.Warnings() {
+		if strings.Contains(w, "which go-bricks cannot bind") {
+			unbindable++
+			assert.Contains(t, w, reasonArray)
+		}
+	}
+	assert.Equal(t, 2, unbindable, "X and P: %v", a.Warnings())
+}
+
+// TestTextParamTypeArgument pins that a generic request's parameter is judged
+// by its type argument, not by a package type named like the type parameter.
+func TestTextParamTypeArgument(t *testing.T) {
+	for _, tt := range []struct {
+		arg   string
+		binds bool
+	}{{"Bad", false}, {"T", true}} {
+		t.Run(tt.arg, func(t *testing.T) {
+			a, _ := analyzeProjectRoutes(t, map[string]string{"go.mod": resolveGoMod, "mod/module.go": resolveModuleHead + `
+type T struct{ N int }
+
+func (t *T) UnmarshalText(p []byte) error { return nil }
+
+type Bad struct{ N int }
+
+type GReq[T any] struct {
+	V T ` + "`query:\"v\"`" + `
+}
+
+func (m *Module) a(req GReq[` + tt.arg + `], ctx server.HandlerContext) (server.Result[int], server.IAPIError) { return server.Result[int]{}, nil }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/a", m.a)
+}
+`})
+			if tt.binds {
+				assert.Empty(t, a.Warnings())
+				return
+			}
+			require.Len(t, a.Warnings(), 1)
+			assert.Contains(t, a.Warnings()[0], "which go-bricks cannot bind ("+reasonStruct+")")
+		})
+	}
+}

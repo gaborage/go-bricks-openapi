@@ -151,7 +151,7 @@ func (a *ProjectAnalyzer) paramBindsText(declared models.TypeShape, r *models.Ty
 		return false
 	}
 	s := declared
-	for {
+	for range maxBindingSteps {
 		arg, bound := c.env[s.Name]
 		switch {
 		case s.Kind == models.ShapePointer && s.Elem != nil:
@@ -162,10 +162,40 @@ func (a *ProjectAnalyzer) paramBindsText(declared models.TypeShape, r *models.Ty
 			c.env, s = arg.env, arg.shape
 		case s.Kind == models.ShapeStruct && s.Struct != nil && s.Struct.Literal != nil:
 			return a.promotedMethods(s.Struct.Literal, c, nil).bindsText()
+		case a.namedMethodSet(s, c, nil).bindsText():
+			return true
 		default:
-			return a.namedMethodSet(s, c, nil).bindsText()
+			target, site, ok := a.pointerNameTarget(s, c)
+			if !ok {
+				return false
+			}
+			c = c.in(site.file, site.path)
+			c.env, s = nil, target
 		}
 	}
+	return false
+}
+
+// maxBindingSteps bounds paramBindsText's walk of a parameter's type, whose
+// aliases can form a cycle: invalid Go that still parses.
+const maxBindingSteps = 4 * maxNamedResolutionDepth
+
+// pointerNameTarget returns the type a name standing for a pointer is declared
+// as, and the file declaring it: the binder allocates what such a parameter
+// points to and binds that (type P = *Hash, type P *Hash). An alias is
+// followed whatever it names; a defined type over anything but a pointer
+// literal has only its own methods, so it is not. ok is false for any other
+// type.
+func (a *ProjectAnalyzer) pointerNameTarget(s models.TypeShape, c resolveCtx) (models.TypeShape, pkgFile, bool) {
+	if s.Kind != models.ShapeNamed {
+		return models.TypeShape{}, pkgFile{}, false
+	}
+	ts, site, ok := a.typeSpecOf(s.Name, pkgFile{file: c.file, path: c.path})
+	if !ok || ts.TypeParams != nil {
+		return models.TypeShape{}, pkgFile{}, false
+	}
+	target := a.typeShape(ts.Type)
+	return target, site, ts.Assign.IsValid() || target.Kind == models.ShapePointer
 }
 
 // bindsText reports whether ms holds an UnmarshalText with the interface's
