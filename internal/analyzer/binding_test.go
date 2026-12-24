@@ -606,6 +606,7 @@ func TestTextParamShadowedBuiltins(t *testing.T) {
 		binds bool
 	}{
 		{"", true},
+		{"type byte = narrow", true}, // narrow is a uint8 alias in one of its build-tagged files
 		{"type byte = uint8", true},
 		{"type (\n\tbyte = octet\n\toctet = uint8\n)", true},
 		{"import \"github.com/example/app/compat\"\n\ntype byte = compat.Octet", true},
@@ -621,6 +622,8 @@ func TestTextParamShadowedBuiltins(t *testing.T) {
 			a, _ := analyzeProjectRoutes(t, map[string]string{
 				"go.mod":           resolveGoMod,
 				"mod/types.go":     "package mod\n\n" + tt.decl + "\n",
+				"mod/narrow_a.go":  "//go:build windows\n\npackage mod\n\ntype narrow = uint16\n",
+				"mod/narrow_b.go":  "//go:build !windows\n\npackage mod\n\ntype narrow = uint8\n",
 				"compat/compat.go": "package compat\n\ntype (\n\tOctet = uint8\n\tFailure = error\n\tWide uint16\n)\n",
 				"mod/module.go": resolveModuleHead + `
 type Direct struct{ N int }

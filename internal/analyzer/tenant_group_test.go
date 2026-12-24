@@ -134,7 +134,7 @@ func TestTenantOwnedGroupAliasedServerImport(t *testing.T) {
 	assert.Equal(t, []string{"/partner/x"}, orderedRoutePaths(routes))
 }
 
-// TestTenantOwnedGroupShadowedImport pins that a local or a parameter named
+// TestTenantOwnedGroupShadowedImport pins that a local, type or parameter named
 // like the server import is not the package: its TenantOwnedGroup method opens
 // no family, while the package's own call outside that scope still does.
 func TestTenantOwnedGroupShadowedImport(t *testing.T) {
@@ -142,6 +142,11 @@ func TestTenantOwnedGroupShadowedImport(t *testing.T) {
 
 func (fake) TenantOwnedGroup(r server.RouteRegistrar, prefix string, p any) server.RouteRegistrar { return r }
 
+type bound struct{ r server.RouteRegistrar }
+
+func (b bound) TenantOwnedGroup(prefix string, p any) server.RouteRegistrar { return b.r }
+
+func (m *Module) four(hr *server.HandlerRegistry, fam server.RouteRegistrar) { server.GET(hr, fam, "/four", m.h) }
 func (m *Module) one(hr *server.HandlerRegistry, fam server.RouteRegistrar) { server.GET(hr, fam, "/one", m.h) }
 func (m *Module) two(hr *server.HandlerRegistry, fam server.RouteRegistrar) { server.GET(hr, fam, "/two", m.h) }
 func (m *Module) three(hr *server.HandlerRegistry, fam server.RouteRegistrar) { server.GET(hr, fam, "/three", m.h) }
@@ -154,8 +159,12 @@ func (m *Module) param(hr *server.HandlerRegistry, r server.RouteRegistrar, serv
 		m.one(hr, server.TenantOwnedGroup(r, "/fake", nil))
 	}
 	m.param(hr, r, fake{})
+	{
+		type server = bound
+		m.four(hr, server.TenantOwnedGroup(bound{r}, "/fake", nil))
+	}
 	m.three(hr, server.TenantOwnedGroup(r, "/real", server.TenantPolicy{}))`))
-	assert.Equal(t, []string{"/one", "/two", "/real/three"}, orderedRoutePaths(routes))
+	assert.Equal(t, []string{"/one", "/two", "/four", "/real/three"}, orderedRoutePaths(routes))
 }
 
 // TestTenantOwnedGroupPassedToUnfollowedCall pins that a family handed inline
@@ -175,8 +184,19 @@ func TestGroupCallThatIsNoRegistrar(t *testing.T) {
 	a, _ := analyzeSingleModule(t, scopedModuleSrc("", `m.log.Info("registering", slog.Group("http", "n", 1))
 	logAttr(slog.Group("http"))
 	m.log.Info("registering", slog.Group("http").Group("x"))
+	tags := labels.Group("a")
+	tags.Group("b").Add(1)
+	tags.Group("b").Group("c").Add(1)
+	logAttr(tags.Group("b"))
 	server.GET(hr, r, "/x", m.h)`))
 	assert.Empty(t, a.Warnings())
+
+	a, routes := analyzeSingleModule(t, scopedModuleSrc("", `fam := server.TenantOwnedGroup(shared, "/fam", server.TenantPolicy{})
+	fam.Group("/in").Add("GET", "/raw", m.raw)
+	v1 := r.Group("/v1")
+	v1.Group("/in").Add("GET", "/raw", m.raw)`))
+	assert.Empty(t, a.Warnings())
+	assert.Equal(t, []string{"/fam/in/raw", "/v1/in/raw"}, orderedRoutePaths(routes))
 
 	a, _ = analyzeSingleModule(t, scopedModuleSrc("", `registerElsewhere(hr, r.Group("/a").Group("/b"))`))
 	require.Len(t, a.Warnings(), 1)

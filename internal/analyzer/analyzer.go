@@ -971,7 +971,9 @@ func (w *routeWalker) writtenValue(rhs ast.Expr, view bindingView) (value regist
 		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
 	}
 	if parent, arg, ok := w.tenantGroupArgs(rhs); ok {
-		return w.groupBinding(w.parentBinding(parent, view), arg, view), true
+		family := w.groupBinding(w.parentBinding(parent, view), arg, view)
+		family.inferred = false // the package function returns a registrar
+		return family, true
 	}
 	if ident, ok := rhs.(*ast.Ident); ok {
 		if known, exists := view.registrar(ident); exists {
@@ -999,7 +1001,8 @@ func (w *routeWalker) opensGroup(parent ast.Expr) bool {
 // server.TenantOwnedGroup(...) call, or a Group(...) call on either.
 // writtenValue also reads a Group call on a variable the walk holds no
 // binding for, which is right where a registrar is expected and wrong
-// anywhere else: slog.Group("http") is no registrar.
+// anywhere else: slog.Group("http") is no registrar, and neither is a group
+// opened on a variable that holds such a value (registrarPrefix.inferred).
 func (w *routeWalker) isRegistrar(expr ast.Expr, view bindingView) bool {
 	expr = ast.Unparen(expr)
 	if ident, ok := expr.(*ast.Ident); ok {
@@ -1010,7 +1013,11 @@ func (w *routeWalker) isRegistrar(expr ast.Expr, view bindingView) bool {
 		return true
 	}
 	parent, _, ok := groupCallArg(expr)
-	return ok && w.isRegistrar(parent, view)
+	if !ok || !w.isRegistrar(parent, view) {
+		return false
+	}
+	group, _ := w.writtenValue(parent, view)
+	return !group.inferred
 }
 
 // registrarName names a registrar expression in a diagnostic: the variable,
@@ -1049,13 +1056,13 @@ func (w *routeWalker) tenantGroupArgs(expr ast.Expr) (parent, prefix ast.Expr, o
 // parentBinding is the binding of the registrar a group is opened on. An
 // identifier the walk holds no binding for — a closure parameter under a fresh
 // name, a package-level variable, a local not assigned a registrar —
-// contributes an empty, resolved prefix. One that shadows a group registrar is
+// contributes an empty, resolved, inferred prefix. One that shadows a group registrar is
 // untraced (see bindingView.shadowedRegistrar), and so is any other expression
 // writtenValue cannot follow.
 func (w *routeWalker) parentBinding(parent ast.Expr, view bindingView) registrarPrefix {
 	value, traced := w.writtenValue(parent, view)
 	if _, isIdent := ast.Unparen(parent).(*ast.Ident); isIdent && !traced {
-		return registrarPrefix{resolved: true}
+		return registrarPrefix{resolved: true, inferred: true}
 	}
 	return value
 }
@@ -1074,6 +1081,7 @@ func (w *routeWalker) groupBinding(inherited registrarPrefix, arg ast.Expr, view
 		path:     inherited.path + normalizeGroupPrefix(value),
 		resolved: inherited.resolved && resolved,
 		cause:    inherited.cause,
+		inferred: inherited.inferred,
 	}
 }
 
