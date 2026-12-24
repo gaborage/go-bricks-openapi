@@ -366,11 +366,11 @@ nested Go module, is not.
   it binds. The binding warning follows the v0.58.1+ binder, so it does not
   warn on such a parameter.
 - The `413` of a route with a request body follows go-bricks v0.73.0+
-  (`BODY_TOO_LARGE`), and a JOSE route's v0.56.0+ (`JOSE_BODY_TOO_LARGE`). It
-  is documented in the route's own error envelope, as every error is, but a
+  (`BODY_TOO_LARGE`), and a JOSE route's v0.56.0+ (`JOSE_BODY_TOO_LARGE`). A
   request whose `Content-Length` is over `server.bodylimit` is refused before
-  the route is reached, so on a `WithRawResponse()` or JOSE route it gets the
-  standard `ErrorResponse` envelope instead.
+  the route is reached, in the standard `ErrorResponse` envelope, so on a
+  `WithRawResponse()` or JOSE route the `413` is documented as `anyOf` that
+  envelope and the route's own.
 - An inline verb, a `\:` after a path parameter's name (`/orders/:id\:cancel`),
   ends the name and is documented as `/orders/{id}:cancel`, a route of its own
   beside `/orders/{id}`, as go-bricks v0.73.0+ serves it. Earlier versions read

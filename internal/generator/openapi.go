@@ -199,6 +199,7 @@ type OpenAPIProperty struct {
 	// in OpenAPI 3.0 a $ref ignores its siblings, so `allOf: [{$ref}]` plus the
 	// sibling keyword is the encoding that actually applies.
 	AllOf                []*OpenAPIProperty          `yaml:"allOf,omitempty"`
+	AnyOf                []*OpenAPIProperty          `yaml:"anyOf,omitempty"`                // For a 413 sent in one of two envelopes
 	Properties           map[string]*OpenAPIProperty `yaml:"properties,omitempty"`           // For inline objects (e.g. the data/meta envelope)
 	Required             []string                    `yaml:"required,omitempty"`             // For inline objects: an anonymous struct's required properties
 	AdditionalProperties *OpenAPIProperty            `yaml:"additionalProperties,omitempty"` // For maps (the value schema)
@@ -822,7 +823,7 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 	// request on a sealed route. Post-trust failures (after inbound verify)
 	// are sealed application/jose envelopes; pre-trust ones cannot be (no
 	// established keys), hence the dual 500 content.
-	if errorSchema == schemaJOSEErrorEnvelope || g.documentsBody(route) {
+	if g.answersBodyTooLarge(route) {
 		responses["413"] = bodyTooLargeResponse(errorSchema)
 	}
 	if errorSchema == schemaJOSEErrorEnvelope {
@@ -847,15 +848,31 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 // bodyTooLargeResponse is the 413 of a route that reads a body: go-bricks
 // v0.73.0+ answers it with code BODY_TOO_LARGE when the body is over
 // server.bodylimit, and a JOSE route with JOSE_BODY_TOO_LARGE (v0.56.0+) when
-// it meets the limit itself. Like every documented error it carries the
-// route's own envelope; an over-limit Content-Length is refused before the
-// route is reached, in the standard one (README, "Known limitations").
+// it meets the limit itself. A Content-Length over the limit is refused before
+// the route is reached, in the standard envelope, so a raw or JOSE route
+// answers in that one or its own.
 func bodyTooLargeResponse(errorSchema string) *OpenAPIResponse {
-	description := "Request Entity Too Large — request body over the server's size limit (BODY_TOO_LARGE)"
-	if errorSchema == schemaJOSEErrorEnvelope {
-		description = "Request Entity Too Large — request body over the JOSE size limit (" + joseBodyTooLargeCode + ")"
+	response := &OpenAPIResponse{
+		Description: "Request Entity Too Large — request body over the server's size limit (BODY_TOO_LARGE)",
+		Content:     jsonMediaRef(errorSchema),
 	}
-	return &OpenAPIResponse{Description: description, Content: jsonMediaRef(errorSchema)}
+	if errorSchema == schemaErrorResponse {
+		return response
+	}
+	if errorSchema == schemaJOSEErrorEnvelope {
+		response.Description = "Request Entity Too Large — request body over the server's size limit (BODY_TOO_LARGE) or the JOSE one (" + joseBodyTooLargeCode + ")"
+	}
+	response.Content[mediaJSON].Schema = &OpenAPIProperty{AnyOf: []*OpenAPIProperty{
+		{Ref: refPath(schemaErrorResponse)}, {Ref: refPath(errorSchema)},
+	}}
+	return response
+}
+
+// answersBodyTooLarge reports whether route documents a 413: when it has a
+// request body, and on every JOSE route. Shared by buildResponses (emit) and
+// createStandardSchemas (gate) so they cannot diverge.
+func (g *OpenAPIGenerator) answersBodyTooLarge(route *models.Route) bool {
+	return errorSchemaName(route) == schemaJOSEErrorEnvelope || g.documentsBody(route)
 }
 
 // documentsBody reports whether route's operation has a request body: when
@@ -1233,7 +1250,8 @@ func errorSchemaName(route *models.Route) string {
 
 // createStandardSchemas returns only the common schemas actually referenced by
 // the given routes, so the document carries no unused components. The error
-// schema per route is selected by errorSchemaName (shared with buildResponses);
+// schema per route is selected by errorSchemaName (shared with buildResponses),
+// and a 413 always refers to ErrorResponse too (bodyTooLargeResponse);
 // SuccessResponse is added only when a JOSE route falls back to the generic
 // envelope (an untyped JOSE response, mirroring successPlaintextSchema).
 func (g *OpenAPIGenerator) createStandardSchemas(routes []models.Route) map[string]*OpenAPISchema {
@@ -1247,6 +1265,9 @@ func (g *OpenAPIGenerator) createStandardSchemas(routes []models.Route) map[stri
 	for i := range routes {
 		r := &routes[i]
 		used[errorSchemaName(r)] = true
+		if g.answersBodyTooLarge(r) {
+			used[schemaErrorResponse] = true
+		}
 		if r.Response != nil && r.Response.JOSE && g.successPlaintextSchema(r) == schemaSuccessResponse {
 			used[schemaSuccessResponse] = true
 		}

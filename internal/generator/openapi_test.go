@@ -3750,8 +3750,9 @@ func TestJOSEErrorCatalog(t *testing.T) {
 }
 
 // TestBuildResponsesBodyTooLarge pins which routes document a 413 and in which
-// envelope: one with a request body and every JOSE route, in the route's own
-// error envelope, and a declared 413 rewrites nothing.
+// envelope: one with a request body and every JOSE route, in the standard
+// envelope, or on a raw or JOSE route in that or its own, both of which the
+// document defines. A declared 413 rewrites nothing.
 func TestBuildResponsesBodyTooLarge(t *testing.T) {
 	body := []models.FieldInfo{{Name: "Name", Shape: prim("string"), JSONName: "name"}}
 	params := []models.FieldInfo{{Name: "ID", Shape: prim("string"), ParamType: paramTypePath, ParamName: "id"}}
@@ -3778,7 +3779,19 @@ func TestBuildResponsesBodyTooLarge(t *testing.T) {
 			}
 			require.NotNil(t, got)
 			assert.Contains(t, got.Description, tt.wantCode)
-			assert.Equal(t, refPath(tt.wantSchema), got.Content[mediaJSON].Schema.Ref)
+			schema := got.Content[mediaJSON].Schema
+			refs := []string{schema.Ref}
+			want := []string{refPath(schemaErrorResponse)}
+			if tt.wantSchema != schemaErrorResponse {
+				require.Len(t, schema.AnyOf, 2)
+				refs = []string{schema.AnyOf[0].Ref, schema.AnyOf[1].Ref}
+				want = append(want, refPath(tt.wantSchema))
+			}
+			assert.Equal(t, want, refs)
+			defined := New(defaultTitle, "1.0.0", defaultDescription).createStandardSchemas([]models.Route{tt.route})
+			for _, ref := range refs {
+				assert.Contains(t, defined, strings.TrimPrefix(ref, refPath("")))
+			}
 		})
 	}
 }

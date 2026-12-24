@@ -1419,7 +1419,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RawErrorResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/RawErrorResponse'
         "500":
           description: Internal Server Error
           content:

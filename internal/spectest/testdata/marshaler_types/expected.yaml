@@ -366,11 +366,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/JOSEErrorEnvelope'
         "413":
-          description: Request Entity Too Large — request body over the JOSE size limit (JOSE_BODY_TOO_LARGE)
+          description: Request Entity Too Large — request body over the server's size limit (BODY_TOO_LARGE) or the JOSE one (JOSE_BODY_TOO_LARGE)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JOSEErrorEnvelope'
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/JOSEErrorEnvelope'
         "415":
           description: Unsupported Media Type — plaintext request on a JOSE route (JOSE_PLAINTEXT_REJECTED)
           content:
