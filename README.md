@@ -181,12 +181,13 @@ package, v0.77.0+) is documented as the `GET` a client connects with:
 | `101` | none | The connection becomes a WebSocket. |
 | `400` | error envelope or plain text | The request or the WebSocket handshake is malformed. |
 | `403` | error envelope or plain text | `open` refused the client, or a browser page from another origin asked. |
-| `426` | plain text | The request is not a WebSocket handshake. |
+| `426` | plain text | The request is not a WebSocket handshake. The error envelope is added when `open` refuses with it. |
 | `429` | error envelope | The tenant has too many open connections. |
 | `500` | error envelope | Internal error. |
 | `503` | error envelope | The replica has too many open connections, or is shutting down. |
 
-Statuses `open` refuses with are inferred as a handler's are (below), and
+Statuses `open` refuses with are inferred as a handler's are (below), also when
+`open` is a function of another package of the module (`live.Open`), and
 `//openapi:public` and `//openapi:errors` apply. OpenAPI 3.0 cannot describe
 messages on an open connection, so the document has none; path parameters are
 strings. The route counts as typed. A linter that expects a `2xx` answer from

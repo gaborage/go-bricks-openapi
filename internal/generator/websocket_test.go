@@ -43,3 +43,16 @@ func TestBuildResponsesWebSocket(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildResponsesWebSocketOpenRefusesWith426 pins that a 426 the Open
+// function returns keeps its error envelope beside the handshake's plain text.
+func TestBuildResponsesWebSocketOpenRefusesWith426(t *testing.T) {
+	route := &models.Route{Method: "GET", Path: "/live", WebSocket: true, ErrorStatuses: []int{426}}
+
+	got := New(defaultTitle, defaultVersion, defaultDescription).buildResponses(route)
+
+	want := jsonMediaRef(errorSchemaName(route))
+	want[mediaText] = &OpenAPIMediaType{Schema: &OpenAPIProperty{Type: typeString}}
+	require.Contains(t, got, "426")
+	assert.Equal(t, want, got["426"].Content)
+}

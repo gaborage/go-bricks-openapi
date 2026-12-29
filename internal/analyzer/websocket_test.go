@@ -199,3 +199,56 @@ func (m *Module) Open(ctx server.HandlerContext) (websocket.Session, server.IAPI
 		})
 	}
 }
+
+// TestWebSocketRouteOpenInAnotherPackage pins that an open function of another
+// package of the module is read there, not looked up on the module's struct.
+func TestWebSocketRouteOpenInAnotherPackage(t *testing.T) {
+	const (
+		openSrc = `
+import srv "github.com/gaborage/go-bricks/server"
+func Open(ctx srv.HandlerContext) (any, srv.IAPIError) { return nil, srv.NewNotFoundError("x") }
+`
+		toolSrc = `package main
+import "github.com/gaborage/go-bricks/server"
+func Open(ctx server.HandlerContext) (any, server.IAPIError) { return nil, server.NewConflictError("x") }
+func main() {}
+`
+	)
+	tests := []struct {
+		name  string
+		imp   string
+		local string
+		open  string
+		want  []int
+	}{
+		{name: "imported", imp: `"example.com/app/live"`, open: "live.Open", want: []int{404}},
+		{name: "aliased import", imp: `ws "example.com/app/live"`, open: "ws.Open", want: []int{404}},
+		{name: "local hides the import", imp: `"example.com/app/live"`, local: "live := newLive()", open: "live.Open"},
+		{name: "no such function", imp: `"example.com/app/live"`, open: "live.Missing"},
+		{name: "missing directory", imp: `"example.com/app/gone"`, open: "gone.Open"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "live"), 0o750))
+			files := map[string]string{
+				"go.mod": "module example.com/app\n\ngo 1.25\n",
+				"module.go": webSocketModuleSrc(websocketImportLine+"\n\t"+tt.imp,
+					`func (m *Module) Open(ctx server.HandlerContext) (websocket.Session, server.IAPIError) { return nil, server.NewUnauthorizedError("x") }`,
+					tt.local+"\n\t"+`websocket.Handle(hr, r, "/live", websocket.Options{}, `+tt.open+`)`),
+				"live/gen.go":  toolSrc,
+				"live/live.go": "package live\n" + openSrc,
+			}
+			for name, src := range files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+			}
+			project, err := New(dir).AnalyzeProject()
+			require.NoError(t, err)
+			require.Len(t, project.Modules, 1)
+			require.Len(t, project.Modules[0].Routes, 1)
+			route := project.Modules[0].Routes[0]
+			assert.True(t, route.WebSocket)
+			assert.Equal(t, tt.want, route.ErrorStatuses)
+		})
+	}
+}

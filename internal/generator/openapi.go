@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -876,6 +877,9 @@ func webSocketResponses(route *models.Route) map[string]*OpenAPIResponse {
 		"429": {Description: "Too Many Requests — the tenant has too many open connections", Content: jsonMediaRef(envelope)},
 		"500": {Description: "Internal Server Error", Content: jsonMediaRef(envelope)},
 		"503": {Description: "Service Unavailable — too many open connections, or the server is shutting down", Content: jsonMediaRef(envelope)},
+	}
+	if slices.Contains(route.ErrorStatuses, http.StatusUpgradeRequired) {
+		responses["426"].Content = either() // Open answers it too, in the envelope
 	}
 	addDeclaredErrorResponses(responses, route, envelope)
 	return responses

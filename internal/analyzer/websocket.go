@@ -2,6 +2,8 @@ package analyzer
 
 import (
 	"go/ast"
+	"maps"
+	"slices"
 
 	"github.com/gaborage/go-bricks-openapi/internal/models"
 )
@@ -55,26 +57,57 @@ func (w *routeWalker) isWebSocketHandle(call *ast.CallExpr) bool {
 
 // webSocketOpen returns the name of a route's Open function and the error
 // statuses its body refuses with: none when open is not declared in the walked
-// package or on the walked struct.
+// package, on the walked struct or in another package of the module.
 func (w *routeWalker) webSocketOpen(open ast.Expr) (name string, errorStatuses []int) {
 	name, receiver, isPackageFunc, ok := w.a.resolveHandler(open, w.structName, w.astFile, w.filePath)
 	if !ok {
 		return "", nil
 	}
-	if !w.namesOwnFunc(open) {
-		return name, nil
-	}
 	var decl *ast.FuncDecl
 	var file *ast.File
-	if isPackageFunc {
+	switch {
+	case !w.namesOwnFunc(open):
+		decl, file = w.importedFunc(open)
+	case isPackageFunc:
 		decl, file, _ = w.a.findPackageFuncDecl(w.astFile, w.filePath, name)
-	} else if receiver != "" {
+	case receiver != "":
 		decl, file, _ = w.a.findMethodDecl(w.astFile, w.filePath, receiver, name)
 	}
 	if decl == nil {
 		return name, nil
 	}
 	return name, w.a.inferErrorStatuses(decl, w.a.extractImportAliases(file, serverImportPath))
+}
+
+// importedFunc returns the declaration of a pkg.Func handler in another
+// package of the module, with its file, or nil when handler is anything else.
+func (w *routeWalker) importedFunc(handler ast.Expr) (*ast.FuncDecl, *ast.File) {
+	sel, ok := handler.(*ast.SelectorExpr)
+	if !ok {
+		return nil, nil
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || w.shadows.shadows(pkg.Name, pkg.Pos()) {
+		return nil, nil
+	}
+	dir, ok := w.a.inModuleDir(w.a.fileImports(w.astFile)[pkg.Name])
+	if !ok {
+		return nil, nil
+	}
+	files, err := w.a.parsePackageDir(dir)
+	if err != nil {
+		return nil, nil
+	}
+	clause, _, sure := packageClause(files)
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if !inPackage(path, files[path], clause, sure) {
+			continue
+		}
+		if decl := findFuncInFile(files[path], sel.Sel.Name); decl != nil {
+			return decl, files[path]
+		}
+	}
+	return nil, nil
 }
 
 // namesOwnFunc reports whether handler can only mean a function of the walked
