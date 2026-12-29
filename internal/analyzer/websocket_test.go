@@ -1,0 +1,127 @@
+package analyzer
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/gaborage/go-bricks-openapi/internal/models"
+)
+
+const websocketImportLine = `"github.com/gaborage/go-bricks/websocket"`
+
+// webSocketModuleSrc is scopedModuleSrc with importLine added.
+func webSocketModuleSrc(importLine, pkgDecls, body string) string {
+	serverLine := `"github.com/gaborage/go-bricks/server"`
+	return strings.Replace(scopedModuleSrc(pkgDecls, body), serverLine, serverLine+"\n\t"+importLine, 1)
+}
+
+// soleRoute analyzes src, which must raise no warning, and returns its route.
+func soleRoute(t *testing.T, src string) models.Route {
+	t.Helper()
+	a, routes := analyzeSingleModule(t, src)
+	assert.Empty(t, a.Warnings())
+	require.Len(t, routes, 1)
+	return routes[0]
+}
+
+// TestWebSocketRoute pins what a websocket.Handle call contributes: a GET
+// under its group's prefix, with the statuses its open function refuses with
+// and the route directives above it.
+func TestWebSocketRoute(t *testing.T) {
+	route := soleRoute(t, webSocketModuleSrc(websocketImportLine,
+		`func (m *Module) open(ctx server.HandlerContext) (websocket.Session, server.IAPIError) {
+	return nil, server.NewUnauthorizedError("no")
+}`, `v1 := r.Group("/v1")
+	//openapi:public
+	//openapi:errors 409
+	websocket.Handle(hr, v1, "/live/:id", websocket.Options{}, m.open)`))
+	assert.True(t, route.WebSocket)
+	assert.Equal(t, "GET", route.Method)
+	assert.Equal(t, "/v1/live/{id}", route.Path)
+	assert.Equal(t, "open", route.HandlerName)
+	assert.Equal(t, []int{401, 409}, route.ErrorStatuses)
+	assert.True(t, route.Public)
+	assert.Nil(t, route.Request)
+	assert.Nil(t, route.Response)
+}
+
+// TestWebSocketRouteOpenForms pins the open arguments whose name and refusals
+// are read, and that any other still documents the route.
+func TestWebSocketRouteOpenForms(t *testing.T) {
+	tests := []struct {
+		name         string
+		decls        string
+		open         string
+		wantName     string
+		wantStatuses []int
+	}{
+		{
+			name:         "package function",
+			decls:        `func open(ctx server.HandlerContext) (websocket.Session, server.IAPIError) { return nil, server.NewNotFoundError("x") }`,
+			open:         "open",
+			wantName:     "open",
+			wantStatuses: []int{404},
+		},
+		{name: "undeclared method", open: "m.missing", wantName: "missing"},
+		{name: "undeclared field", open: "m.missing.open", wantName: "open"},
+		{
+			name: "function literal",
+			open: `func(ctx server.HandlerContext) (websocket.Session, server.IAPIError) { return nil, nil }`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			route := soleRoute(t, webSocketModuleSrc(websocketImportLine, tt.decls,
+				`websocket.Handle(hr, r, "/live", websocket.Options{}, `+tt.open+`)`))
+			assert.True(t, route.WebSocket)
+			assert.Equal(t, tt.wantName, route.HandlerName)
+			assert.Equal(t, tt.wantStatuses, route.ErrorStatuses)
+		})
+	}
+}
+
+// TestWebSocketRouteAliasedImport pins that the call is recognized through the
+// file's own name for the package.
+func TestWebSocketRouteAliasedImport(t *testing.T) {
+	route := soleRoute(t, webSocketModuleSrc("ws "+websocketImportLine, "", `ws.Handle(hr, r, "/live", ws.Options{}, m.open)`))
+	assert.True(t, route.WebSocket)
+}
+
+// TestWebSocketHandleOfAnotherPackage pins that only go-bricks' package counts.
+func TestWebSocketHandleOfAnotherPackage(t *testing.T) {
+	tests := []struct {
+		name       string
+		importLine string
+		body       string
+	}{
+		{"another library", `"github.com/coder/websocket"`, `websocket.Handle(a, b, "/live", c, d)`},
+		{"no import", "", `websocket.Handle(a, b, "/live", c, d)`},
+		{"a local hides the import", websocketImportLine, `websocket := newFake()
+	websocket.Handle(a, b, "/live", c, d)`},
+		{"another function", websocketImportLine, `websocket.Other(a, b, "/live", c, d)`},
+		{"another argument count", websocketImportLine, `websocket.Handle(a, b, "/live")`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, routes := analyzeSingleModule(t, webSocketModuleSrc(tt.importLine, "", tt.body))
+			assert.Empty(t, routes)
+		})
+	}
+}
+
+// TestWebSocketRouteUnresolved pins that a path or prefix that cannot be read
+// drops the route loudly.
+func TestWebSocketRouteUnresolved(t *testing.T) {
+	a, routes := analyzeSingleModule(t, webSocketModuleSrc(websocketImportLine, "",
+		`websocket.Handle(hr, r, livePath(), websocket.Options{}, m.open)
+	websocket.Handle(hr, r.Group(prefix()), "/live", websocket.Options{}, m.open)`))
+	assert.Empty(t, routes)
+	unresolved := a.UnresolvedRoutes()
+	require.Len(t, unresolved, 2)
+	for _, u := range unresolved {
+		assert.Equal(t, "websocket.Handle", u.Form)
+	}
+}

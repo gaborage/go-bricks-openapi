@@ -569,12 +569,13 @@ func isTypedPayload(ti *models.TypeInfo) bool {
 	return analyzer.IsTypedPayload(ti)
 }
 
-// updateStatsForRoute updates statistics based on route classification
+// updateStatsForRoute updates statistics based on route classification. A
+// WebSocket route counts as typed: it has no payload type to resolve.
 func updateStatsForRoute(stats *ProjectStats, route *models.Route) {
 	classification := classifyRoute(route)
 
 	// Update typed route counters
-	if classification.hasRequest || classification.hasResponse {
+	if classification.hasRequest || classification.hasResponse || route.WebSocket {
 		stats.TypedRoutes++
 	} else {
 		// Track untyped routes

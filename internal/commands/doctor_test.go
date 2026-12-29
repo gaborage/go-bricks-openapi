@@ -1254,6 +1254,16 @@ func TestCalculateProjectStats(t *testing.T) {
 			expectedUntypedLen: 0,
 		},
 		{
+			name: "websocket route has no type to resolve",
+			project: &models.Project{Modules: []models.Module{{
+				Name:   "alerts",
+				Routes: []models.Route{{Method: "GET", Path: "/live", HandlerName: "open", WebSocket: true}},
+			}}},
+			expectedModules: 1,
+			expectedRoutes:  1,
+			expectedTyped:   1,
+		},
+		{
 			name: "mixed typed and untyped",
 			project: &models.Project{
 				Modules: []models.Module{

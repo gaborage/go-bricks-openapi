@@ -959,6 +959,10 @@ func (w *routeWalker) visitCall(call *ast.CallExpr, view bindingView) {
 		w.routes = append(w.routes, *route)
 		return
 	}
+	if route := w.routeFromWebSocketCall(call, view); route != nil {
+		w.routes = append(w.routes, *route)
+		return
+	}
 	w.maybeRecurseHelper(call, view)
 }
 
@@ -1186,22 +1190,10 @@ func (w *routeWalker) routeFromCall(call *ast.CallExpr, view bindingView) *model
 	if !ok {
 		return nil
 	}
-	w.a.markDirectivesAttached(call.Pos())
-
-	rawPath, resolved := resolvePathExpr(call.Args[shape.pathIdx], view.scopes, w.constants)
-	if !resolved {
-		w.a.warnUnresolvedPath(call.Pos(), "server."+shape.method)
+	route := w.registeredRoute(call, "server."+shape.method, shape.method, shape.pathIdx, view)
+	if route == nil {
 		return nil
 	}
-
-	// Prepend the group prefix bound to the registrar argument (Args[1]).
-	prefix, recv := w.registrarPrefixFor(call.Args[1], view)
-	if !prefix.resolved {
-		w.a.warnUnresolvedGroupPrefix(call.Pos(), "server."+shape.method, recv, prefix)
-		return nil
-	}
-
-	route := w.baseRoute(call, shape.method, joinRoutePath(prefix.path, rawPath))
 	if !w.nodes.claim(route.NodeKey) {
 		// A later registration of a route node the module already claimed:
 		// dropDuplicateRoutes warns and removes it, so none of its payload
@@ -1224,6 +1216,25 @@ func (w *routeWalker) routeFromCall(call *ast.CallExpr, view bindingView) *model
 	}
 	w.a.applyRouteDirectives(route, call.Pos())
 	return route
+}
+
+// registeredRoute builds the bare route of a registration call that takes its
+// registrar at Args[1] and its path at Args[pathIdx], or nil, with a warning
+// naming form, when the path or the registrar's group prefix is unresolvable.
+func (w *routeWalker) registeredRoute(call *ast.CallExpr, form, method string, pathIdx int, view bindingView) *models.Route {
+	w.a.markDirectivesAttached(call.Pos())
+
+	rawPath, resolved := resolvePathExpr(call.Args[pathIdx], view.scopes, w.constants)
+	if !resolved {
+		w.a.warnUnresolvedPath(call.Pos(), form)
+		return nil
+	}
+	prefix, recv := w.registrarPrefixFor(call.Args[1], view)
+	if !prefix.resolved {
+		w.a.warnUnresolvedGroupPrefix(call.Pos(), form, recv, prefix)
+		return nil
+	}
+	return w.baseRoute(call, method, joinRoutePath(prefix.path, rawPath))
 }
 
 // baseRoute builds the route a registration call declares for method and
@@ -1430,7 +1441,7 @@ func (w *routeWalker) recurseInto(call *ast.CallExpr, target delegateContext, fi
 	if w.stack[key] {
 		return
 	}
-	decl := w.a.findMethodDecl(target.astFile, target.filePath, target.structName, method)
+	decl, _ := w.a.findMethodDecl(target.astFile, target.filePath, target.structName, method)
 	idx, paramName := w.a.routeRegistrarParam(decl, target.serverAliases)
 	if idx < 0 {
 		callTarget := w.recvVar + "." + method
@@ -1669,28 +1680,28 @@ func (a *ProjectAnalyzer) staticHTTPMethod(arg ast.Expr) (string, bool) {
 	return "", false
 }
 
-// findMethodDecl finds the declaration of method methodName on structName,
-// searching the current file then the rest of the package (through the
+// findMethodDecl finds the declaration of method methodName on structName and
+// the file holding it, searching the current file then the rest of the package (through the
 // per-dir parse cache, so a directory resolved earlier in the walk — e.g. by
 // resolveQualifiedStruct — is not re-read and re-parsed). The package's files
 // are searched in file-name order, so a method declared in more than one file
 // (build constraints are ignored) resolves to the same copy on every run.
-func (a *ProjectAnalyzer) findMethodDecl(astFile *ast.File, filePath, structName, methodName string) *ast.FuncDecl {
+func (a *ProjectAnalyzer) findMethodDecl(astFile *ast.File, filePath, structName, methodName string) (*ast.FuncDecl, *ast.File) {
 	if decl := a.findMethodInFile(astFile, structName, methodName); decl != nil {
-		return decl
+		return decl, astFile
 	}
 	if filePath == "" {
-		return nil
+		return nil, nil
 	}
 	files, err := a.parsePackageDir(filepath.Dir(filePath))
 	if err == nil {
 		for _, path := range slices.Sorted(maps.Keys(files)) {
 			if decl := a.findMethodInFile(files[path], structName, methodName); decl != nil {
-				return decl
+				return decl, files[path]
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // findMethodInFile finds a method named methodName on structName within one file.

@@ -134,6 +134,7 @@ const (
 const (
 	mediaJSON = "application/json"
 	mediaJOSE = "application/jose"
+	mediaText = "text/plain"
 )
 
 // License is the optional info.license block.
@@ -788,6 +789,9 @@ func jsonMediaRef(name string) map[string]*OpenAPIMediaType {
 // case the pre-trust failure path is still routed through the JOSE
 // plaintext-minimal envelope by the runtime, so the OpenAPI spec must reflect that.
 func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenAPIResponse {
+	if route.WebSocket {
+		return webSocketResponses(route)
+	}
 	joseResponse := route.Response != nil && route.Response.JOSE
 	noContent := route.Response != nil && route.Response.NoContent
 
@@ -842,6 +846,38 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 	// (e.g. a handler that returns NewResult(400, ...) as a non-error Result) keeps
 	// the documented success response rather than being clobbered by the 400 entry.
 	responses[successCode] = success
+	return responses
+}
+
+// webSocketResponses are the answers of a websocket.Handle route (go-bricks
+// v0.77.0+, ADR-203). Its messages are text the module encodes itself, so they
+// have no schema. A refusal by the framework or the route's Open function is
+// the standard error envelope; one by the handshake check, which runs after
+// Open, is plain text: 400 and 426 for a bad handshake, 403 for a browser page
+// from another origin.
+func webSocketResponses(route *models.Route) map[string]*OpenAPIResponse {
+	envelope := errorSchemaName(route)
+	plainText := func() *OpenAPIMediaType {
+		return &OpenAPIMediaType{Schema: &OpenAPIProperty{Type: typeString}}
+	}
+	either := func() map[string]*OpenAPIMediaType {
+		content := jsonMediaRef(envelope)
+		content[mediaText] = plainText()
+		return content
+	}
+	responses := map[string]*OpenAPIResponse{
+		"101": {Description: "Switching Protocols — the connection becomes a WebSocket carrying text messages"},
+		"400": {Description: "Bad Request — malformed request or WebSocket handshake", Content: either()},
+		"403": {Description: "Forbidden — connection refused, or opened by a browser page from another origin", Content: either()},
+		"426": {
+			Description: "Upgrade Required — the request is not a WebSocket handshake",
+			Content:     map[string]*OpenAPIMediaType{mediaText: plainText()},
+		},
+		"429": {Description: "Too Many Requests — the tenant has too many open connections", Content: jsonMediaRef(envelope)},
+		"500": {Description: "Internal Server Error", Content: jsonMediaRef(envelope)},
+		"503": {Description: "Service Unavailable — too many open connections, or the server is shutting down", Content: jsonMediaRef(envelope)},
+	}
+	addDeclaredErrorResponses(responses, route, envelope)
 	return responses
 }
 
