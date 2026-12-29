@@ -172,3 +172,30 @@ func open(ctx srv.HandlerContext) (websocket.Session, srv.IAPIError) { return ni
 		})
 	}
 }
+
+// TestWebSocketRouteOpenHiddenName pins that an open argument sharing its name
+// with a function of the package or a method of the module does not borrow that
+// declaration's refusals.
+func TestWebSocketRouteOpenHiddenName(t *testing.T) {
+	const decls = `func open(ctx server.HandlerContext) (websocket.Session, server.IAPIError) { return nil, server.NewNotFoundError("x") }
+func (m *Module) Open(ctx server.HandlerContext) (websocket.Session, server.IAPIError) { return nil, server.NewNotFoundError("x") }`
+	tests := []struct {
+		name  string
+		local string
+		open  string
+	}{
+		{"local hides the function", `open := func(ctx server.HandlerContext) (websocket.Session, server.IAPIError) { return nil, server.NewUnauthorizedError("x") }`, "open"},
+		{"function of an imported package", "", "live.Open"},
+		{"method of a local", "live := newLive()", "live.Open"},
+		{"method of a field of a local", "live := newLive()", "live.handler.Open"},
+		{"local hides the receiver", "m := newLive()", "m.Open"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			route := soleRoute(t, webSocketModuleSrc(websocketImportLine+"\n\t"+`"example.com/other/live"`, decls,
+				tt.local+"\n\t"+`websocket.Handle(hr, r, "/live", websocket.Options{}, `+tt.open+`)`))
+			assert.True(t, route.WebSocket)
+			assert.Empty(t, route.ErrorStatuses)
+		})
+	}
+}

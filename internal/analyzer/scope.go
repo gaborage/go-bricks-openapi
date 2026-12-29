@@ -374,10 +374,17 @@ func (s shadowIndex) add(scope map[string]binding, to token.Pos) {
 // at. A declaration written after that point shadows nothing there, matching
 // Go's own scoping.
 func (s shadowIndex) shadows(name string, at token.Pos) bool {
+	return s.inScope(name, at) > 0
+}
+
+// inScope counts the local declarations of name in scope at position at. The
+// innermost hides the others.
+func (s shadowIndex) inScope(name string, at token.Pos) int {
+	n := 0
 	for _, r := range s[name] {
 		if r.from <= at && at <= r.to {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }

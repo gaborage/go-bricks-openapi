@@ -54,11 +54,15 @@ func (w *routeWalker) isWebSocketHandle(call *ast.CallExpr) bool {
 }
 
 // webSocketOpen returns the name of a route's Open function and the error
-// statuses its body refuses with.
+// statuses its body refuses with: none when open is not declared in the walked
+// package or on the walked struct.
 func (w *routeWalker) webSocketOpen(open ast.Expr) (name string, errorStatuses []int) {
 	name, receiver, isPackageFunc, ok := w.a.resolveHandler(open, w.structName, w.astFile, w.filePath)
 	if !ok {
 		return "", nil
+	}
+	if !w.namesOwnFunc(open) {
+		return name, nil
 	}
 	var decl *ast.FuncDecl
 	var file *ast.File
@@ -71,4 +75,24 @@ func (w *routeWalker) webSocketOpen(open ast.Expr) (name string, errorStatuses [
 		return name, nil
 	}
 	return name, w.a.inferErrorStatuses(decl, w.a.extractImportAliases(file, serverImportPath))
+}
+
+// namesOwnFunc reports whether handler can only mean a function of the walked
+// package (open) or a method reached from the walked receiver (m.open,
+// m.field.open). A local, a parameter or an imported package can carry the name
+// of either, and reading that declaration would document another function.
+func (w *routeWalker) namesOwnFunc(handler ast.Expr) bool {
+	if fn, ok := handler.(*ast.Ident); ok {
+		return !w.shadows.shadows(fn.Name, fn.Pos())
+	}
+	for {
+		sel, ok := handler.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		handler = sel.X
+	}
+	root, ok := handler.(*ast.Ident)
+	// The receiver is itself one declaration in scope; a second one hides it.
+	return ok && root.Name == w.recvVar && w.shadows.inScope(root.Name, root.Pos()) == 1
 }
