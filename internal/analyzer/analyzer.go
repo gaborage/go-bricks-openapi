@@ -1434,15 +1434,22 @@ func (w *routeWalker) delegateFor(fieldName string) (delegateContext, bool) {
 // delegate. The RouteRegistrar-parameter requirement excludes non-registration
 // methods; a target that fails it while RECEIVING a registrar is warned about
 // (its routes are being dropped), others are ordinary method calls and stay
-// silent. A child walker carries the target's own file/struct/alias context so
-// handler signatures resolve against the right struct.
+// silent. A child walker carries the target's struct and the method's own
+// file/alias context so handler signatures and imports resolve where it is
+// declared.
 func (w *routeWalker) recurseInto(call *ast.CallExpr, target delegateContext, fieldName, method string, view bindingView) {
 	key := walkStackKey(target.filePath, target.structName, method)
 	if w.stack[key] {
 		return
 	}
-	decl, _ := w.a.findMethodDecl(target.astFile, target.filePath, target.structName, method)
-	idx, paramName := w.a.routeRegistrarParam(decl, target.serverAliases)
+	decl, declFile, declPath := w.a.findMethodDecl(target.astFile, target.filePath, target.structName, method)
+	// Import aliases are file-scoped, and the method need not be declared in
+	// the target's file (see recurseIntoPackageFunc).
+	serverAliases := target.serverAliases
+	if decl != nil {
+		serverAliases = w.a.extractImportAliases(declFile, serverImportPath)
+	}
+	idx, paramName := w.a.routeRegistrarParam(decl, serverAliases)
 	if idx < 0 {
 		callTarget := w.recvVar + "." + method
 		if fieldName != "" {
@@ -1463,12 +1470,12 @@ func (w *routeWalker) recurseInto(call *ast.CallExpr, target delegateContext, fi
 	}
 	dw := &routeWalker{
 		a:             w.a,
-		astFile:       target.astFile,
-		filePath:      target.filePath,
+		astFile:       declFile,
+		filePath:      declPath,
 		structName:    target.structName,
 		recvVar:       receiverVarName(decl.Recv),
 		moduleName:    w.moduleName,
-		serverAliases: target.serverAliases,
+		serverAliases: serverAliases,
 		constants:     constants,
 		signature:     decl.Type,
 		stack:         w.stack, // shared: cycles across delegation chains must terminate
@@ -1686,22 +1693,22 @@ func (a *ProjectAnalyzer) staticHTTPMethod(arg ast.Expr) (string, bool) {
 // resolveQualifiedStruct — is not re-read and re-parsed). The package's files
 // are searched in file-name order, so a method declared in more than one file
 // (build constraints are ignored) resolves to the same copy on every run.
-func (a *ProjectAnalyzer) findMethodDecl(astFile *ast.File, filePath, structName, methodName string) (*ast.FuncDecl, *ast.File) {
+func (a *ProjectAnalyzer) findMethodDecl(astFile *ast.File, filePath, structName, methodName string) (*ast.FuncDecl, *ast.File, string) {
 	if decl := a.findMethodInFile(astFile, structName, methodName); decl != nil {
-		return decl, astFile
+		return decl, astFile, filePath
 	}
 	if filePath == "" {
-		return nil, nil
+		return nil, nil, ""
 	}
 	files, err := a.parsePackageDir(filepath.Dir(filePath))
 	if err == nil {
 		for _, path := range slices.Sorted(maps.Keys(files)) {
 			if decl := a.findMethodInFile(files[path], structName, methodName); decl != nil {
-				return decl, files[path]
+				return decl, files[path], path
 			}
 		}
 	}
-	return nil, nil
+	return nil, nil, ""
 }
 
 // findMethodInFile finds a method named methodName on structName within one file.

@@ -1,6 +1,8 @@
 package analyzer
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -123,5 +125,50 @@ func TestWebSocketRouteUnresolved(t *testing.T) {
 	require.Len(t, unresolved, 2)
 	for _, u := range unresolved {
 		assert.Equal(t, "websocket.Handle", u.Form)
+	}
+}
+
+// TestWebSocketRouteHelperInSiblingFile pins that a registration helper is
+// read with the imports of the file declaring it, not of the caller's file:
+// only the sibling imports websocket, and it renames server.
+func TestWebSocketRouteHelperInSiblingFile(t *testing.T) {
+	tests := []struct {
+		name string
+		recv string
+		call string
+	}{
+		{name: "same receiver", recv: "(m *Module) ", call: "m.registerLive(hr, r)"},
+		{name: "handler field", recv: "(h *Handler) ", call: "m.handler.registerLive(hr, r)"},
+		{name: "package function", call: "registerLive(hr, r)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			module := strings.Replace(scopedModuleSrc("type Handler struct{}", tt.call),
+				"type Module struct{}", "type Module struct{ handler *Handler }", 1)
+			live := `package mod
+import (
+	srv "github.com/gaborage/go-bricks/server"
+	` + websocketImportLine + `
+)
+func ` + tt.recv + `registerLive(hr *srv.HandlerRegistry, r srv.RouteRegistrar) {
+	websocket.Handle(hr, r, "/live", websocket.Options{}, open)
+}
+func open(ctx srv.HandlerContext) (websocket.Session, srv.IAPIError) { return nil, srv.NewNotFoundError("x") }
+`
+			for name, src := range map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n", "module.go": module, "live.go": live} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+			}
+			a := New(dir)
+			project, err := a.AnalyzeProject()
+			require.NoError(t, err)
+			assert.Empty(t, a.Warnings())
+			require.Len(t, project.Modules, 1)
+			require.Len(t, project.Modules[0].Routes, 1)
+			route := project.Modules[0].Routes[0]
+			assert.True(t, route.WebSocket)
+			assert.Equal(t, "/live", route.Path)
+			assert.Equal(t, []int{404}, route.ErrorStatuses)
+		})
 	}
 }

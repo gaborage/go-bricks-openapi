@@ -65,7 +65,7 @@ func (w *routeWalker) webSocketOpen(open ast.Expr) (name string, errorStatuses [
 	if isPackageFunc {
 		decl, file, _ = w.a.findPackageFuncDecl(w.astFile, w.filePath, name)
 	} else if receiver != "" {
-		decl, file = w.a.findMethodDecl(w.astFile, w.filePath, receiver, name)
+		decl, file, _ = w.a.findMethodDecl(w.astFile, w.filePath, receiver, name)
 	}
 	if decl == nil {
 		return name, nil
