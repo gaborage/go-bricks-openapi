@@ -36,6 +36,10 @@ _Avoid_: analysis run, pipeline, report, audit
 A route whose registration the Survey found but whose path expression it could not reduce to a string — a `var` or `:=` local, a non-string local binding shadowing a constant of the same name, a qualified constant from another package, a call result, a group whose own prefix is unresolvable, a group registrar reassigned inside a branch of an `if`, `switch` or `select`, a loop or a closure, or after a closure that reads it, whose prefix therefore depends on control flow (a bare `{ }` block always runs, so a reassignment in it counts as one in the block enclosing it), or a group registrar holding a value the Survey cannot trace to a `Group(...)` call. Distinct from an Untyped route, which has a path but no typed handler. An Unresolved route is a diagnostic and is counted on its own, never folded into the typed/untyped ratio.
 _Avoid_: dropped route, skipped route, missing route
 
+**WebSocket route**:
+A route registered with go-bricks' `websocket.Handle`, documented as the `GET` that opens the connection. Its messages are text the module encodes itself, so it has no payload type to resolve and counts as typed, never as an Untyped route.
+_Avoid_: socket endpoint, streaming route
+
 **Directive**:
 An `//openapi:<name>` comment that overrides or supplements what the Survey infers. One parser, one namespace; each directive name has exactly one placement. A route directive (`public`, `errors`, `meta`) is attached to a route registration and applies to that route — marking it public, naming its error statuses, or naming the type of the meta keys its handler supplies. A type directive (`schema`) sits in a package-level type declaration's doc comment and applies to that type — stating its wire schema.
 _Avoid_: annotation, pragma, marker comment

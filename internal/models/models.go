@@ -50,6 +50,10 @@ type Route struct {
 	// handler bypasses the standard data/meta envelope and returns its payload
 	// directly (Strangler-Fig migration).
 	RawResponse bool
+	// WebSocket is true when the route is registered with websocket.Handle: a
+	// GET that answers 101 and carries text messages. Such a route has no
+	// Request or Response; ErrorStatuses are those its Open function returns.
+	WebSocket bool
 	// Public is true when the registration is annotated with an
 	// `//openapi:public` comment directive on the line(s) directly above it:
 	// the generator emits operation-level `security: []` so liveness probes and

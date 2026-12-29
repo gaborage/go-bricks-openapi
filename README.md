@@ -171,6 +171,28 @@ Every operation keeps its unconditional `400`/`500` responses (plus `413` when i
 has a request body, and `401`/`413`/`415` on JOSE routes); a declared code that is already present is deduplicated
 silently.
 
+### WebSocket routes
+
+A `websocket.Handle(hr, r, path, opts, open)` route (go-bricks `websocket`
+package, v0.77.0+) is documented as the `GET` a client connects with:
+
+| Status | Body | When |
+| --- | --- | --- |
+| `101` | none | The connection becomes a WebSocket. |
+| `400` | error envelope or plain text | The request or the WebSocket handshake is malformed. |
+| `403` | error envelope or plain text | `open` refused the client, or a browser page from another origin asked. |
+| `426` | plain text | The request is not a WebSocket handshake. The error envelope is added when `open` refuses with it. |
+| `429` | error envelope | The tenant has too many open connections. |
+| `500` | error envelope | Internal error. |
+| `503` | error envelope | The replica has too many open connections, or is shutting down. |
+
+Statuses `open` refuses with are inferred as a handler's are (below), also when
+`open` is a function of another package of the module (`live.Open`), and
+`//openapi:public` and `//openapi:errors` apply. OpenAPI 3.0 cannot describe
+messages on an open connection, so the document has none; path parameters are
+strings. The route counts as typed. A linter that expects a `2xx` answer from
+every operation, such as redocly's `operation-2xx-response`, warns on it.
+
 ### Inferred error responses
 
 Error responses are also inferred from the go-bricks error constructors the
@@ -720,6 +742,9 @@ nested Go module, is not.
   other, though the family resolves the tenant itself and may not read that
   header, and the statuses its `Authenticate`, `Tenant` and `Deny` steps
   answer are not documented.
+- `websocket.Handle` is read only in a file that imports go-bricks'
+  `websocket` package, by the name that file gives it. Query and header values
+  its `open` function reads from the request are not documented.
 - A group registrar takes the binding in effect where each route is
   registered: `api = r.Group("/v2")`, `var api = r.Group(...)` or `api = v1`
   (another registrar) in the registrar's own block applies only to the routes
