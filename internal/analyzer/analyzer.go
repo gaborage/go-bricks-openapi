@@ -3577,7 +3577,9 @@ func (c *bindingCollector) markAliased(n ast.Node) {
 // markReferences invalidates the binding whose address (`&res`, `&res.Status`)
 // or whose pointer value (`res`, once bound to an address) the expression n
 // yields. It reports whether n's operands can hold a reference too: reading
-// through a pointer or comparing it copies none.
+// through a pointer or comparing it copies none. A literal's key counts as a
+// value, since syntax alone cannot tell a named map type's key from a struct's
+// field; a field named like the variable then costs only the inferred status.
 func (c *bindingCollector) markReferences(n ast.Node) bool {
 	switch e := n.(type) {
 	case *ast.UnaryExpr:
@@ -3586,8 +3588,6 @@ func (c *bindingCollector) markReferences(n ast.Node) bool {
 		}
 	case *ast.Ident:
 		c.markIfBound(e, true)
-	case *ast.CompositeLit:
-		c.markKeyReferences(e)
 	case *ast.SelectorExpr:
 		// res.Data reads a field, but wrap(&res).Data holds a call to look into.
 		_, isIdent := ast.Unparen(e.X).(*ast.Ident)
@@ -3595,29 +3595,10 @@ func (c *bindingCollector) markReferences(n ast.Node) bool {
 			ast.Inspect(e.X, c.markReferences)
 		}
 		return false
-	case *ast.KeyValueExpr:
-		// markKeyReferences has looked into the key.
-		ast.Inspect(e.Value, c.markReferences)
-		return false
 	case *ast.StarExpr, *ast.BinaryExpr, *ast.FuncLit:
 		return false
 	}
 	return true
-}
-
-// markKeyReferences applies markReferences to the keys of a composite literal. An
-// identifier key names a variable only in a map: in a struct it is a field.
-func (c *bindingCollector) markKeyReferences(lit *ast.CompositeLit) {
-	_, isMap := lit.Type.(*ast.MapType)
-	for _, elt := range lit.Elts {
-		kv, ok := elt.(*ast.KeyValueExpr)
-		if !ok {
-			continue
-		}
-		if _, isIdent := kv.Key.(*ast.Ident); isMap || !isIdent {
-			ast.Inspect(kv.Key, c.markReferences)
-		}
-	}
 }
 
 // markIfBound invalidates the binding id names, if it has one; with pointerOnly,
