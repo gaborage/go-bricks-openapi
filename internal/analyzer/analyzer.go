@@ -3427,15 +3427,19 @@ func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAlia
 // is the documented answer, exactly as for a double binding. No per-return-point
 // flow analysis is attempted.
 //
-// Nested closures are skipped in both passes for the same reason
-// extractSuccessStatus skips them: their locals are not the handler's.
+// Pass 1 skips nested closures for the same reason extractSuccessStatus does:
+// their locals are not the handler's. Pass 2 reads them, since a closure can
+// write a variable it captures; a variable it declares is another one.
 func (c *bindingCollector) collect() {
 	c.walk(func(n ast.Node) {
 		if stmt, ok := n.(ast.Stmt); ok && slices.Contains(c.body.List, stmt) {
 			c.recordTopLevel(stmt)
 		}
 	})
-	c.walk(c.markAmbiguous)
+	walkScoped(c.body, c.outer, func(n ast.Node, scopes constScopes) {
+		c.scopes = scopes
+		c.markAmbiguous(n)
+	})
 }
 
 // walk visits every node of the body outside its closures, in source order,
@@ -3565,9 +3569,9 @@ func (c *bindingCollector) markAmbiguous(n ast.Node) {
 }
 
 // markAliased invalidates the binding of each variable n gives another name to
-// by reference, directly (`p := &res`) or inside a larger value
-// (`ps := []*T{&res}`, `p := wrap(&res)`). A write through the alias changes the
-// result and is not tracked.
+// by reference, directly (`p := &res`), inside a larger value
+// (`ps := []*T{&res}`) or as a call's argument (`reset(&res)`). A write through
+// the alias changes the result and is not tracked.
 func (c *bindingCollector) markAliased(n ast.Node) {
 	for _, value := range assignedValues(n) {
 		ast.Inspect(value, c.markReferences)
@@ -3577,7 +3581,8 @@ func (c *bindingCollector) markAliased(n ast.Node) {
 // markReferences invalidates the binding whose address (`&res`, `&res.Status`)
 // or whose pointer value (`res`, once bound to an address) the expression n
 // yields. It reports whether n's operands can hold a reference too: reading
-// through a pointer or comparing it copies none. A literal's key counts as a
+// through a pointer or comparing it copies none, and a call in there is visited
+// as a node of its own. A literal's key counts as a
 // value, since syntax alone cannot tell a named map type's key from a struct's
 // field; a field named like the variable then costs only the inferred status.
 func (c *bindingCollector) markReferences(n ast.Node) bool {
@@ -3612,19 +3617,40 @@ func (c *bindingCollector) markIfBound(id *ast.Ident, pointerOnly bool) {
 	}
 }
 
-// addressedIdent returns the variable whose status a pointer to x can write: x
-// itself, or the variable whose Status field x is. It is nil for anything else.
+// addressedIdent returns the variable whose status a write to x, or through a
+// pointer to x, changes: x itself, or the variable whose Status field x is, in
+// either case dereferenced or not (`*res`, `(*res).Status`). It is nil for
+// anything else.
 func addressedIdent(x ast.Expr) *ast.Ident {
-	x = ast.Unparen(x)
+	x = pointedTo(x)
 	if sel, ok := x.(*ast.SelectorExpr); ok && sel.Sel.Name == resultStatusFieldName {
-		x = ast.Unparen(sel.X)
+		x = pointedTo(sel.X)
 	}
 	id, _ := x.(*ast.Ident)
 	return id
 }
 
-// assignedValues returns the expressions whose values a node gives to variables
-// or sends to a channel, from which a variable may receive them.
+// pointedTo strips the parentheses, dereferences and address operators around x.
+func pointedTo(x ast.Expr) ast.Expr {
+	for {
+		switch e := x.(type) {
+		case *ast.ParenExpr:
+			x = e.X
+		case *ast.StarExpr:
+			x = e.X
+		case *ast.UnaryExpr:
+			if e.Op != token.AND {
+				return x
+			}
+			x = e.X
+		default:
+			return x
+		}
+	}
+}
+
+// assignedValues returns the expressions whose values a node gives to variables,
+// passes to a call, or sends to a channel, from which a variable may receive them.
 // A value given only to the blank identifier is not one.
 func assignedValues(n ast.Node) []ast.Expr {
 	switch s := n.(type) {
@@ -3636,6 +3662,8 @@ func assignedValues(n ast.Node) []ast.Expr {
 			lhs[i] = name
 		}
 		return namedValues(lhs, s.Values)
+	case *ast.CallExpr:
+		return s.Args
 	case *ast.SendStmt:
 		return []ast.Expr{s.Value}
 	case *ast.RangeStmt:
@@ -3670,12 +3698,19 @@ func isBlank(x ast.Expr) bool {
 
 // assignmentTargets returns the identifiers a node assigns to, counting
 // both a whole-identifier binding (`res = ...`, `var res = ...`) and a status
-// write (`res.Status = ...`). A write to any other field (`res.Headers = ...`)
-// cannot change the status, so it is not a target.
+// write (`res.Status = ...`, `res.Status++`). A write to any other field
+// (`res.Headers = ...`) cannot change the status, so it is not a target.
 func assignmentTargets(n ast.Node) []*ast.Ident {
 	switch s := n.(type) {
 	case *ast.AssignStmt:
-		return lhsTargets(s.Lhs)
+		return lhsTargets(s.Lhs...)
+	case *ast.IncDecStmt:
+		return lhsTargets(s.X)
+	case *ast.RangeStmt:
+		// With := the loop declares its variables, so it writes no existing one.
+		if s.Tok == token.ASSIGN {
+			return lhsTargets(s.Key, s.Value)
+		}
 	case *ast.DeclStmt:
 		return varDeclIdents(s)
 	}
@@ -3683,16 +3718,11 @@ func assignmentTargets(n ast.Node) []*ast.Ident {
 }
 
 // lhsTargets maps assignment left-hand sides to the identifiers they touch.
-func lhsTargets(lhs []ast.Expr) []*ast.Ident {
+func lhsTargets(lhs ...ast.Expr) []*ast.Ident {
 	targets := make([]*ast.Ident, 0, len(lhs))
 	for _, expr := range lhs {
-		switch target := expr.(type) {
-		case *ast.Ident:
-			targets = append(targets, target)
-		case *ast.SelectorExpr:
-			if ident, ok := target.X.(*ast.Ident); ok && target.Sel.Name == resultStatusFieldName {
-				targets = append(targets, ident)
-			}
+		if id := addressedIdent(expr); id != nil {
+			targets = append(targets, id)
 		}
 	}
 	return targets
