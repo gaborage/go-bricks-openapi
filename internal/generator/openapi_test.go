@@ -3969,25 +3969,21 @@ func TestBuildOperationSynthesizesMissingPathParams(t *testing.T) {
 // schema type an `example:` tag can land on. "want == nil" means the value is
 // DROPPED — no example key is emitted at all.
 func TestCoerceExample(t *testing.T) {
-	// two63 is 2^63, exactly representable as a float64; the unsigned rows
+	// two63 is 2^63, exactly representable as a float64; the bound rows
 	// probe the integers right beside it, which float64 cannot tell apart.
 	const two63 = float64(1 << 63)
-	i64Bounds := func(minimum, maximum *Number, exMin, exMax bool) *OpenAPIProperty {
+	i64Bounds := func(minimum, maximum *Number, exMax bool) *OpenAPIProperty {
 		p := &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: minimum, Maximum: maximum}
-		if exMin {
-			p.ExclusiveMinimum = boolPtr(true)
-		}
 		if exMax {
 			p.ExclusiveMaximum = boolPtr(true)
 		}
 		return p
 	}
 	tests := []struct {
-		name     string
-		raw      string
-		prop     *OpenAPIProperty
-		unsigned bool
-		want     any
+		name string
+		raw  string
+		prop *OpenAPIProperty
+		want any
 	}{
 		{name: "integer int32 in range", raw: "3", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt32}, want: int64(3)},
 		{name: "integer no format", raw: "3", prop: &OpenAPIProperty{Type: typeInteger}, want: int64(3)},
@@ -3997,27 +3993,19 @@ func TestCoerceExample(t *testing.T) {
 		{name: "integer int64 in range", raw: "3000000000", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64}, want: int64(3000000000)},
 		{name: "integer overflows int64", raw: "9223372036854775808", prop: &OpenAPIProperty{Type: typeInteger}, want: nil},
 		{name: "signed int64 min=0 above MaxInt64 dropped", raw: "9223372036854775808", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: nil},
-		{name: "unsigned keeps 2^63", unsigned: true, raw: "9223372036854775808", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: uint64(9223372036854775808)},
-		{name: "unsigned keeps MaxUint64", unsigned: true, raw: "18446744073709551615", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: uint64(18446744073709551615)},
-		{name: "unsigned keeps value below MaxInt64", unsigned: true, raw: "42", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: uint64(42)},
-		{name: "unsigned drops MaxUint64 plus one", unsigned: true, raw: "18446744073709551616", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: nil},
-		{name: "unsigned drops negative", unsigned: true, raw: "-1", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: nil},
-		{name: "unsigned drops non-numeric", unsigned: true, raw: "abc", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64}, want: nil},
-		{name: "unsigned drops above maximum", unsigned: true, raw: "9223372036854775808", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Maximum: num(100)}, want: nil},
-		{name: "unsigned keeps example equal to inclusive maximum 2^63", unsigned: true, raw: "9223372036854775808", prop: i64Bounds(nil, num(two63), false, false), want: uint64(9223372036854775808)},
-		{name: "unsigned drops 2^63+1 above inclusive maximum 2^63", unsigned: true, raw: "9223372036854775809", prop: i64Bounds(nil, num(two63), false, false), want: nil},
-		{name: "unsigned drops example equal to exclusive minimum 2^63", unsigned: true, raw: "9223372036854775808", prop: i64Bounds(num(two63), nil, true, false), want: nil},
-		// Exactly above the bound, but kin-openapi rounds both to 2^63 and then
+		// uint/uint64 fields emit this same schema: format int64 caps their
+		// examples at MaxInt64, whatever the Go type holds.
+		{name: "int64 keeps MaxInt64", raw: "9223372036854775807", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: int64(math.MaxInt64)},
+		{name: "int64 min=0 drops MaxUint64", raw: "18446744073709551615", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: nil},
+		{name: "int64 min=0 drops negative", raw: "-1", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(0)}, want: nil},
+		{name: "drops 2^63 at inclusive maximum 2^63", raw: "9223372036854775808", prop: i64Bounds(nil, num(two63), false), want: nil},
+		{name: "keeps MaxInt64 under inclusive maximum 2^63", raw: "9223372036854775807", prop: i64Bounds(nil, num(two63), false), want: int64(math.MaxInt64)},
+		// Exactly below the bound, but kin-openapi rounds both to 2^63 and then
 		// rejects the tie (TestIntegerExampleBoundsAgreeWithKin).
-		{name: "unsigned drops 2^63+1 above exclusive minimum 2^63", unsigned: true, raw: "9223372036854775809", prop: i64Bounds(num(two63), nil, true, false), want: nil},
-		{name: "unsigned keeps 2^63+2048 above exclusive minimum 2^63", unsigned: true, raw: "9223372036854777856", prop: i64Bounds(num(two63), nil, true, false), want: uint64(9223372036854777856)},
-		{name: "unsigned keeps MaxUint64 at inclusive exact maximum", unsigned: true, raw: "18446744073709551615", prop: i64Bounds(nil, numberPtr(uintNumber(math.MaxUint64)), false, false), want: uint64(math.MaxUint64)},
-		{name: "unsigned drops MaxUint64 above exact maximum MaxUint64-1", unsigned: true, raw: "18446744073709551615", prop: i64Bounds(nil, numberPtr(uintNumber(math.MaxUint64-1)), false, false), want: nil},
-		{name: "signed drops 2^60+2 above exact maximum 2^60+1", raw: "1152921504606846978", prop: i64Bounds(nil, numberPtr(intNumber(1<<60+1)), false, false), want: nil},
-		{name: "signed keeps 2^60+1 at exact maximum 2^60+1", raw: "1152921504606846977", prop: i64Bounds(nil, numberPtr(intNumber(1<<60+1)), false, false), want: int64(1<<60 + 1)},
-		{name: "unsigned drops example equal to exclusive maximum 2^63", unsigned: true, raw: "9223372036854775808", prop: i64Bounds(nil, num(two63), false, true), want: nil},
-		{name: "unsigned drops below inclusive minimum", unsigned: true, raw: "5", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: num(10)}, want: nil},
-		{name: "unsigned drops above int32 format", unsigned: true, raw: "3000000000", prop: &OpenAPIProperty{Type: typeInteger, Format: formatInt32}, want: nil},
+		{name: "drops MaxInt64 under exclusive maximum 2^63", raw: "9223372036854775807", prop: i64Bounds(nil, num(two63), true), want: nil},
+		{name: "drops 2^60+2 above exact maximum 2^60+1", raw: "1152921504606846978", prop: i64Bounds(nil, numberPtr(intNumber(1<<60+1)), false), want: nil},
+		{name: "keeps 2^60+1 at exact maximum 2^60+1", raw: "1152921504606846977", prop: i64Bounds(nil, numberPtr(intNumber(1<<60+1)), false), want: int64(1<<60 + 1)},
+		{name: "drops below inclusive minimum", raw: "5", prop: i64Bounds(num(10), nil, false), want: nil},
 		{name: "number basic float", raw: "2.5", prop: &OpenAPIProperty{Type: typeNumber}, want: float64(2.5)},
 		{name: "number rejects NaN", raw: "NaN", prop: &OpenAPIProperty{Type: typeNumber}, want: nil},
 		{name: "number rejects Inf", raw: "Inf", prop: &OpenAPIProperty{Type: typeNumber}, want: nil},
@@ -4060,7 +4048,7 @@ func TestCoerceExample(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := coerceExample(tt.raw, tt.prop, tt.unsigned)
+			got := coerceExample(tt.raw, tt.prop)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -4072,32 +4060,27 @@ func TestCoerceExample(t *testing.T) {
 // and the rows kin accepts but the generator drops are exactly the ones
 // outside the bound that go-bricks enforces exactly.
 func TestIntegerExampleBoundsAgreeWithKin(t *testing.T) {
-	maxU := numberPtr(uintNumber(math.MaxUint64))
 	two63 := numberPtr(uintNumber(1 << 63))
 	for _, c := range []struct {
 		name                string
 		raw                 string
-		unsigned            bool
 		minimum, maximum    *Number
 		exclusive           bool
 		wantKept, wantKinOK bool
 	}{
-		// float64 rounds both sides to 2^64 / 2^63 and kin rejects the tie.
-		{"exclusive max MaxUint64, example MaxUint64-1", "18446744073709551614", true, nil, maxU, true, false, false},
-		{"exclusive min 2^63, example 2^63+1", "9223372036854775809", true, two63, nil, true, false, false},
-		{"exclusive max 2^63, example MaxInt64", "9223372036854775807", true, nil, two63, true, false, false},
+		// float64 rounds both sides to 2^63 and kin rejects the tie.
+		{"exclusive max 2^63, example MaxInt64", "9223372036854775807", nil, two63, true, false, false},
 		// Equal to an exclusive bound: both comparisons drop it.
-		{"exclusive min 2^63, example 2^63", "9223372036854775808", true, two63, nil, true, false, false},
-		{"exclusive max 2^63, example 2^63", "9223372036854775808", true, nil, two63, true, false, false},
-		// kin's float64 compare accepts these; only the exact compare drops them.
-		{"inclusive max 2^60+1, example 2^60+2", "1152921504606846978", false, nil, numberPtr(intNumber(1<<60 + 1)), false, false, true},
-		{"inclusive max 2^63, example 2^63+1", "9223372036854775809", true, nil, two63, false, false, true},
-		{"inclusive max MaxUint64-1, example MaxUint64", "18446744073709551615", true, nil, numberPtr(uintNumber(math.MaxUint64 - 1)), false, false, true},
+		{"exclusive min 2^60, example 2^60", "1152921504606846976", numberPtr(intNumber(1 << 60)), nil, true, false, false},
+		// kin's float64 compare accepts this; only the exact compare drops it.
+		{"inclusive max 2^60+1, example 2^60+2", "1152921504606846978", nil, numberPtr(intNumber(1<<60 + 1)), false, false, true},
+		// Above format int64's range, so no bound can keep it. kin's own check
+		// compares float64s, so it lets exactly 2^63 through.
+		{"inclusive max 2^63, example 2^63", "9223372036854775808", nil, two63, false, false, true},
+		{"minimum 0, example MaxUint64", "18446744073709551615", numberPtr(intNumber(0)), nil, false, false, false},
 		// Kept, and kin agrees.
-		{"inclusive max 2^63, example 2^63", "9223372036854775808", true, nil, two63, false, true, true},
-		{"inclusive max MaxUint64, example MaxUint64", "18446744073709551615", true, nil, maxU, false, true, true},
-		{"minimum 0, example MaxUint64", "18446744073709551615", true, numberPtr(intNumber(0)), nil, false, true, true},
-		{"exclusive max MaxUint64, example 2^63", "9223372036854775808", true, nil, maxU, true, true, true},
+		{"minimum 0, example MaxInt64", "9223372036854775807", numberPtr(intNumber(0)), nil, false, true, true},
+		{"inclusive max 2^63, example MaxInt64", "9223372036854775807", nil, two63, false, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			prop := &OpenAPIProperty{Type: typeInteger, Format: formatInt64, Minimum: c.minimum, Maximum: c.maximum}
@@ -4105,7 +4088,7 @@ func TestIntegerExampleBoundsAgreeWithKin(t *testing.T) {
 				prop.ExclusiveMinimum = boolPtr(c.minimum != nil)
 				prop.ExclusiveMaximum = boolPtr(c.maximum != nil)
 			}
-			kept := coerceExample(c.raw, prop, c.unsigned)
+			kept := coerceExample(c.raw, prop)
 			assert.Equal(t, c.wantKept, kept != nil, "generator keeps the example")
 
 			prop.Example = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: c.raw}
@@ -4229,13 +4212,13 @@ func TestFieldInfoToPropertyByteFormatExample(t *testing.T) {
 func TestApplyExample(t *testing.T) {
 	t.Run("ref sibling is left untouched", func(t *testing.T) {
 		prop := &OpenAPIProperty{Ref: "#/components/schemas/X"}
-		applyExample(prop, "anything", false)
+		applyExample(prop, "anything")
 		assert.Nil(t, prop.Example, "example must never sit beside $ref")
 	})
 
 	t.Run("empty raw is a no-op", func(t *testing.T) {
 		prop := &OpenAPIProperty{Type: typeString}
-		applyExample(prop, "", false)
+		applyExample(prop, "")
 		assert.Nil(t, prop.Example)
 	})
 }

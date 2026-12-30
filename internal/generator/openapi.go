@@ -1810,16 +1810,8 @@ func (g *OpenAPIGenerator) fieldInfoToProperty(field *models.FieldInfo) *OpenAPI
 // properties with it (objectProperties).
 func fieldProperty(field *models.FieldInfo) *OpenAPIProperty {
 	prop := bareFieldProperty(field)
-	applyExample(prop, quotedScalarExample(field), isUnsignedLeaf(stripPointers(field.ResolvedShape())))
+	applyExample(prop, quotedScalarExample(field))
 	return prop
-}
-
-// isUnsignedLeaf reports whether s is a builtin unsigned integer that the
-// schema emits as format int64: uint and uint64, the two widths whose values
-// can exceed math.MaxInt64 (#104). The schema alone cannot say so — a signed
-// int64 with validate:"min=0" emits the same minimum: 0, format: int64.
-func isUnsignedLeaf(s models.TypeShape) bool {
-	return s.Kind == models.ShapePrimitive && (s.Name == goTypeUint || s.Name == goTypeUint64)
 }
 
 // quotedScalarExample returns the example text for applyExample: the field's
@@ -1840,7 +1832,7 @@ func quotedScalarExample(field *models.FieldInfo) string {
 		return field.Example
 	}
 	applyValidationConstraints(scalar, field)
-	v := coerceExample(field.Example, scalar, isUnsignedLeaf(stripPointers(field.ResolvedShape())))
+	v := coerceExample(field.Example, scalar)
 	if v == nil {
 		return ""
 	}
@@ -2218,7 +2210,7 @@ func stampNarrowIntRange(prop *OpenAPIProperty, name string) {
 // A value that cannot be represented in the declared type is DROPPED rather than
 // emitted: a missing example costs the reader one hint, an ill-typed one makes
 // the whole document invalid.
-func applyExample(prop *OpenAPIProperty, raw string, unsigned bool) {
+func applyExample(prop *OpenAPIProperty, raw string) {
 	if prop == nil || raw == "" {
 		return
 	}
@@ -2226,22 +2218,21 @@ func applyExample(prop *OpenAPIProperty, raw string, unsigned bool) {
 	if prop.Ref != "" {
 		return
 	}
-	if v := coerceExample(raw, prop, unsigned); v != nil {
+	if v := coerceExample(raw, prop); v != nil {
 		prop.Example = v
 	}
 }
 
 // coerceExample converts the raw tag text to a value valid for prop's type, or
-// returns nil when no valid representation exists. unsigned marks a uint/uint64
-// field, whose integer example is parsed unsigned (see coerceIntegerExample).
-func coerceExample(raw string, prop *OpenAPIProperty, unsigned bool) any {
+// returns nil when no valid representation exists.
+func coerceExample(raw string, prop *OpenAPIProperty) any {
 	switch prop.Type {
 	case typeString, "":
 		// "" is the untyped schema emitted for any/interface{} — a string is
 		// valid there because there is no type to violate.
 		return coerceStringExample(raw, prop)
 	case typeInteger:
-		return coerceIntegerExample(raw, prop, unsigned)
+		return coerceIntegerExample(raw, prop)
 	case typeNumber:
 		return coerceNumberExample(raw, prop)
 	case typeBoolean:
@@ -2256,7 +2247,7 @@ func coerceExample(raw string, prop *OpenAPIProperty, unsigned bool) any {
 }
 
 // coerceStringExample keeps raw verbatim, except under the three string
-// formats kin-openapi (v0.149.0) checks by default, where a value that fails
+// formats kin-openapi (v0.154.0) checks by default, where a value that fails
 // the format is dropped: `byte` (see isBase64Text), `date` (see isDateText) and
 // `date-time` (see isDateTimeText). The format is the property's FINAL one — a
 // []byte field's and a validate:"base64" string's alike, a time.Time field's
@@ -2294,9 +2285,9 @@ var (
 )
 
 // isDateText reports whether raw is an RFC 3339 full-date that both kin's
-// `format: date` pattern and Go's time.DateOnly parser accept. The pattern
-// alone passes impossible days such as 2024-02-31, which a go-bricks server
-// would answer with a 400.
+// `format: date` pattern and Go's time.DateOnly parser accept. The parser
+// drops impossible days such as 2024-02-31, which kin's own check rejects
+// beside its pattern and a go-bricks server would answer with a 400.
 func isDateText(raw string) bool {
 	if !kinDatePattern.MatchString(raw) {
 		return false
@@ -2307,9 +2298,9 @@ func isDateText(raw string) bool {
 
 // isDateTimeText reports whether raw is an RFC 3339 date-time that both kin's
 // `format: date-time` pattern and Go's time.RFC3339 parser accept. Neither
-// alone is enough: the pattern passes impossible days and a :60 second, which
-// Go rejects; Go passes a comma fraction separator, which the pattern (and
-// therefore document validation) rejects.
+// alone is enough: the pattern passes impossible days, a :60 second and a
+// lowercase t or z, which Go rejects; Go passes a comma fraction separator,
+// which the pattern (and therefore document validation) rejects.
 func isDateTimeText(raw string) bool {
 	if !kinDateTimePattern.MatchString(raw) {
 		return false
@@ -2324,7 +2315,7 @@ func isDateTimeText(raw string) bool {
 // held here; TestDateFormatPatternsContract pins them to kin's.
 const (
 	formatOfStringDate     = `^[0-9]{4}-(0[1-9]|10|11|12)-(0[1-9]|[12][0-9]|3[01])$`
-	formatOfStringDateTime = `^[0-9]{4}-(0[1-9]|10|11|12)-(0[1-9]|[12][0-9]|3[01])T([0-1][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?(Z|(\+|-)[0-9]{2}:[0-9]{2})$`
+	formatOfStringDateTime = `^[0-9]{4}-(0[1-9]|10|11|12)-(0[1-9]|[12][0-9]|3[01])[Tt]([0-1][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?([Zz]|(\+|-)([0-1][0-9]|2[0-3]):[0-5][0-9])$`
 )
 
 // isBase64Text reports whether raw is standard, padded base64 (RFC 4648 §4):
@@ -2344,14 +2335,10 @@ func isBase64Text(raw string) bool {
 
 // coerceIntegerExample parses raw as an integer and rejects it unless it also
 // fits the declared format and any minimum/maximum already applied. An unsigned
-// field parses with ParseUint, so a value from 2^63 up to MaxUint64 is kept as
-// a uint64 (kin-openapi accepts it under format int64); ParseUint's range, not
-// kin's, decides what is dropped. The int32 format check never needs the
-// unsigned path's value to be signed: such a value is far above its range.
-func coerceIntegerExample(raw string, prop *OpenAPIProperty, unsigned bool) any {
-	if unsigned {
-		return coerceUnsignedExample(raw, prop)
-	}
+// field parses signed too: uint and uint64 are emitted as format int64, and
+// kin-openapi rejects an example above math.MaxInt64 under that format, so
+// such a value is dropped although the Go type can hold it.
+func coerceIntegerExample(raw string, prop *OpenAPIProperty) any {
 	i, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
 		return nil
@@ -2365,27 +2352,12 @@ func coerceIntegerExample(raw string, prop *OpenAPIProperty, unsigned bool) any 
 	return i
 }
 
-// coerceUnsignedExample is coerceIntegerExample for a uint/uint64 field.
-func coerceUnsignedExample(raw string, prop *OpenAPIProperty) any {
-	u, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil {
-		return nil
-	}
-	if prop.Format == formatInt32 && u > math.MaxInt32 {
-		return nil
-	}
-	if !integerInBounds(uintNumber(u), prop) {
-		return nil
-	}
-	return u
-}
-
 // integerInBounds keeps an integer example only if it satisfies minimum and
 // maximum both exactly and as float64. The exact check is what go-bricks
 // enforces: float64 rounds above 2^53, so it alone would keep 2^63+1 under
 // maximum 2^63. The float64 check is what kin-openapi enforces: it alone
-// rejects MaxUint64-1 under an exclusive maximum of MaxUint64, as both round
-// to 2^64. Either check alone would let a kept example contradict the document.
+// rejects MaxInt64 under an exclusive maximum of 2^63, as both round to
+// 2^63. Either check alone would let a kept example contradict the document.
 func integerInBounds(n Number, prop *OpenAPIProperty) bool {
 	return exactInBounds(n, prop) && exampleInBounds(n.Float64(), prop)
 }
@@ -2422,8 +2394,9 @@ func coerceNumberExample(raw string, prop *OpenAPIProperty) any {
 	return f
 }
 
-// intFitsFormat enforces the int32 range kin-openapi checks. format int64 and an
-// absent format are unchecked by the validator, so they pass through.
+// intFitsFormat enforces the int32 range kin-openapi checks. It checks format
+// int64 as well, but every int64 fits that, so int64 and an absent format pass
+// through.
 func intFitsFormat(i int64, format string) bool {
 	if format == formatInt32 {
 		return i >= math.MinInt32 && i <= math.MaxInt32
