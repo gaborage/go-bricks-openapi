@@ -28,6 +28,20 @@
       "semanticCommitType": "chore"
     },
     {
+      "description": "Never propose a major for a pinned Go tool: a new major changes the module path, which the custom managers below don't rewrite, so the pin would name a version that Go refuses.",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["go"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Leave golangci-lint's version in ci.yml to the custom manager below. Renovate also reads the action's version input by itself, under another name, and would move ci.yml without the Makefile. Updates of golangci-lint-action itself stay on.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["golangci/golangci-lint"],
+      "enabled": false
+    },
+    {
       "description": "kin-openapi builds and validates every generated spec, so its updates can change the product.",
       "matchManagers": ["gomod"],
       "matchPackageNames": ["github.com/getkin/kin-openapi"],
