@@ -35,7 +35,8 @@ func statusForSource(t *testing.T, src string, aliases map[string]struct{}) int 
 	require.NoError(t, err)
 	for _, decl := range file.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok {
-			return New(t.TempDir()).extractSuccessStatus(fn, aliases)
+			status, _ := New(t.TempDir()).extractSuccessStatus(fn, aliases)
+			return status
 		}
 	}
 	require.Fail(t, "source declares no function")
@@ -478,8 +479,73 @@ func TestExtractSuccessStatusNoBody(t *testing.T) {
 	assert.Equal(t, 0, statusForSource(t, src, nil))
 }
 
+// TestExtractSuccessStatusNotModified pins how a 304 is reported (issue 202):
+// beside the status of the other returns in either order, and as the status
+// itself only when every other return is recognizably an error's.
+func TestExtractSuccessStatusNotModified(t *testing.T) {
+	const last = "\treturn server.NewResult(http.StatusNotModified, Resp{}), nil"
+	const match = "\tif req.Match {\n\t\treturn server.NewResult(http.StatusNotModified, Resp{}), nil\n\t}\n"
+	const check = "\terr := m.check(req)\n"
+	tests := []struct {
+		name        string
+		body        string
+		want        int
+		notModified bool
+	}{
+		{"only", "\treturn server.NewResult(http.StatusNotModified, Resp{}), nil", 304, false},
+		{"only_literal", "\treturn server.Result[Resp]{Status: 304}, nil", 304, false},
+		{"only_bound", "\tres := server.Result[Resp]{}\n\tres.Status = http.StatusNotModified\n\treturn res, nil", 304, false},
+		{"only_beside_error_literal", match + "\treturn server.Result[Resp]{}, server.NewNotFoundError(\"item\")", 304, false},
+		{"only_beside_nil_and_checked_error", check + "\tif err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
+		{"only_beside_address_and_checked_error", check + "\tif req.Strict && err != nil {\n\t\treturn &server.Result[Resp]{}, err\n\t}\n" + last, 304, false},
+		{"beside_converted_checked_error", check + "\tif err != nil {\n\t\treturn nil, toAPIError(err)\n\t}\n" + last, 0, true},
+		{"beside_unchecked_error", match + "\tvar err server.IAPIError\n\treturn server.Result[Resp]{Data: Resp{}}, err", 0, true},
+		{"beside_error_checked_in_either", check + "\tif err != nil || req.Fresh {\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_error_checked_nil", check + "\tif err == nil {\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_error_reassigned_after_check", check + "\tif err != nil {\n\t\terr = m.retry()\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"only_beside_bound_result_with_an_error", "\tres := server.Result[Resp]{}\n\tif req.Fail {\n\t\treturn res, server.NewNotFoundError(\"item\")\n\t}\n\tres.Status = 304\n\treturn res, nil", 304, false},
+		{"only_beside_constructor_with_a_checked_error", check + "\tif err != nil {\n\t\treturn server.Created(Resp{}), err\n\t}\n" + last, 304, false},
+		{"beside_bound_result_with_an_unchecked_error", "\tres := server.Result[Resp]{}\n\tif req.Fail {\n\t\treturn res, m.check(req)\n\t}\n\tres.Status = 304\n\treturn res, nil", 200, true},
+		{"created_before_bound_result_with_an_error", "\tif req.Ok {\n\t\treturn server.Created(Resp{}), nil\n\t}\n\tres := server.Result[Resp]{}\n\treturn res, server.NewNotFoundError(\"item\")", 201, false},
+		{"only_beside_error_with_details", match + "\treturn server.Result[Resp]{}, server.NewNotFoundError(\"item\").WithDetails(\"id\", 1).WithDetails(\"kind\", 2)", 304, false},
+		{"only_beside_error_checked_in_its_own_if", "\tif err := m.check(req); err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
+		{"only_beside_error_checked_past_a_closure_with_its_own", check + "\trun(func() {\n\t\terr := m.check(req)\n\t\tlog(err)\n\t})\n\tif err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
+		{"beside_unknown_call_with_details", match + "\treturn nil, m.fail().WithDetails(\"id\", 1)", 0, true},
+		{"beside_unknown_value_with_details", match + "\treturn nil, failure.WithDetails(\"id\", 1)", 0, true},
+		{"beside_range_variable_named_like_checked_error", check + "\tif err != nil {\n\t\tfor _, err := range errs {\n\t\t\treturn nil, err\n\t\t}\n\t}\n" + last, 0, true},
+		{"beside_error_cleared_through_its_address", check + "\tif err != nil {\n\t\tclearError(&err)\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_error_cleared_through_an_earlier_pointer", "\tvar err server.IAPIError = m.check(req)\n\tp := &err\n\tif err != nil {\n\t\t*p = nil\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_error_cleared_by_a_closure", "\tvar err server.IAPIError = m.check(req)\n\treset := func() { err = nil }\n\tif err != nil {\n\t\treset()\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_checked_package_variable", "\tif lastError != nil {\n\t\tclearLastError()\n\t\treturn nil, lastError\n\t}\n" + last, 0, true},
+		{"beside_error_compared_with_a_shadowed_nil", "\tvar err server.IAPIError\n\tif nil := server.NewNotFoundError(\"sentinel\"); err != nil {\n\t\treturn server.Result[Resp]{}, err\n\t}\n" + last, 0, true},
+		{"only_beside_checked_error_before_a_shadowed_nil", check + "\tif err != nil {\n\t\tnil := server.Result[Resp]{}\n\t\treturn nil, err\n\t}\n" + last, 304, false},
+		{"status_write_a_goto_can_skip", "\tres := server.NewResult(200, Resp{})\n\tif req.Skip {\n\t\tgoto done\n\t}\n\tres.Status = 304\ndone:\n\treturn res, nil", 0, false},
+		{"goto_keeps_a_declared_status", "\tres := server.NewResult(201, Resp{})\n\tif req.Skip {\n\t\tgoto done\n\t}\n\tlog(res)\ndone:\n\treturn res, nil", 201, false},
+		{"beside_unchecked_converted_error", match + "\treturn nil, m.validate(req)", 0, true},
+		{"beside_earlier_return_of_the_variable", "\tres := server.NewResult(200, Resp{})\n\tif req.Fresh {\n\t\treturn res, nil\n\t}\n\tres.Status = 304\n\treturn res, nil", 200, true},
+		{"before_ok", match + "\treturn server.NewResult(http.StatusOK, Resp{}), nil", 200, true},
+		{"before_created", match + "\treturn server.Created(Resp{}), nil", 201, true},
+		{"after_ok", "\tif req.Fresh {\n\t\treturn server.NewResult(200, Resp{}), nil\n\t}\n\treturn server.NewResult(304, Resp{}), nil", 200, true},
+		{"beside_unknown_call", match + "\treturn m.build(req), nil", 0, true},
+		{"beside_unknown_variable", match + "\tres, err := m.build(req)\n\treturn res, err", 0, true},
+		{"beside_naked_return", match + "\treturn", 0, true},
+		{"none", "\treturn server.Created(Resp{}), nil", 201, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), "handler.go", handlerPreamble+tt.body+"\n}\n", 0)
+			require.NoError(t, err)
+			fn, ok := file.Decls[len(file.Decls)-1].(*ast.FuncDecl)
+			require.True(t, ok)
+			status, notModified := New(t.TempDir()).extractSuccessStatus(fn, nil)
+			assert.Equal(t, tt.want, status)
+			assert.Equal(t, tt.notModified, notModified)
+		})
+	}
+}
+
 // TestExtractSuccessStatusRejectsNonSuccessCodes pins the success path to the
-// 2xx range: a handler returning a 4xx/5xx as a non-error Result is a misuse
+// 2xx range and 304: a handler returning a 4xx/5xx as a non-error Result is a misuse
 // this analyzer does not model as a success response. Stamping it would replace
 // the operation's baseline 400 (or an inferred error response of that code)
 // with a success entry, since the generator assigns the success entry last.
@@ -660,6 +726,108 @@ func TestFirstNamedResult(t *testing.T) {
 			fn, ok := file.Decls[0].(*ast.FuncDecl)
 			require.True(t, ok)
 			assert.Equal(t, tt.want, firstNamedResult(fn))
+		})
+	}
+}
+
+// TestExtractSuccessStatusRewrittenNamedResult pins that a 304 does not count as
+// the only status when a deferred closure can clear the named error, or change
+// the named result, after the return.
+func TestExtractSuccessStatusRewrittenNamedResult(t *testing.T) {
+	const named = "(res server.Result[Resp], err server.IAPIError)"
+	const pointer = "(res *server.Result[Resp], err server.IAPIError)"
+	const lastPointer = "\treturn &server.Result[Resp]{Status: 304}, nil"
+	const fail = "\tif req.Fail {\n\t\treturn server.NewResult(200, Resp{}), server.NewNotFoundError(\"item\")\n\t}\n"
+	const checked = "\tif bad := m.check(req); bad != nil {\n\t\treturn server.Result[Resp]{}, bad\n\t}\n"
+	const last = "\treturn server.NewResult(304, Resp{}), nil"
+	tests := []struct {
+		name        string
+		results     string
+		body        string
+		want        int
+		notModified bool
+	}{
+		{"no_closure", named, fail + last, 304, false},
+		{"error_cleared", named, "\tdefer func() { err = nil }()\n" + fail + last, 200, true},
+		{"checked_error_cleared", named, "\tdefer func() { err = nil }()\n" + checked + last, 0, true},
+		{"error_cleared_through_its_address", named, "\tdefer clearError(&err)\n" + fail + last, 200, true},
+		{"status_changed", named, "\tdefer func() { res.Status = 200 }()\n" + last, 0, true},
+		{"result_replaced", named, "\tdefer func() { res = server.Created(Resp{}) }()\n" + last, 0, true},
+		{"created_with_status_changed", named, "\tdefer func() { res.Status = 200 }()\n\treturn server.Created(Resp{}), nil", 201, false},
+		{"headers_changed", named, "\tdefer func() { res.Headers = etag }()\n" + fail + last, 304, false},
+		{"results_read", named, "\tdefer func() { log(res, err) }()\n" + fail + last, 304, false},
+		{"other_variable_of_the_closure", named, "\tdefer func() {\n\t\terr := m.close()\n\t\tlog(err)\n\t}()\n" + fail + last, 304, false},
+		{"pointer_passed_to_a_call", pointer, "\tdefer func() { reset(res) }()\n" + lastPointer, 0, true},
+		{"pointer_copied", pointer, "\tdefer func() {\n\t\tp := res\n\t\tp.Status = 200\n\t}()\n" + lastPointer, 0, true},
+		{"pointer_status_changed", pointer, "\tdefer func() { res.Status = 200 }()\n" + lastPointer, 0, true},
+		{"pointer_field_read", pointer, "\tdefer func() { log(res.Status, res == nil) }()\n" + lastPointer, 304, false},
+		{"pointer_passed_before_the_return", pointer, "\tlog(res)\n" + lastPointer, 304, false},
+		{"unnamed_pointer_result", "(*server.Result[Resp], server.IAPIError)", "\tvar res *server.Result[Resp]\n\tdefer func() { reset(res) }()\n" + lastPointer, 304, false},
+		{"blank_results", "(_ server.Result[Resp], _ server.IAPIError)", "\tdefer func() { _ = m.close() }()\n" + fail + last, 304, false},
+		{"unnamed_results", "(server.Result[Resp], server.IAPIError)", "\tvar err error\n\tdefer func() { err = nil }()\n" + fail + last, 304, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package mod\n\nfunc handle(req Req) " + tt.results + " {\n" + tt.body + "\n}\n"
+			file, err := parser.ParseFile(token.NewFileSet(), "handler.go", src, 0)
+			require.NoError(t, err)
+			fn, ok := file.Decls[0].(*ast.FuncDecl)
+			require.True(t, ok)
+			status, notModified := New(t.TempDir()).extractSuccessStatus(fn, nil)
+			assert.Equal(t, tt.want, status)
+			assert.Equal(t, tt.notModified, notModified)
+		})
+	}
+}
+
+// TestPackageLevelNilProvesNothing pins that a package declaring its own nil,
+// in any file a build compiles, gets no error excluded by a comparison with it.
+func TestPackageLevelNilProvesNothing(t *testing.T) {
+	const module = `package mod
+
+import (
+	"github.com/gaborage/go-bricks/app"
+	"github.com/gaborage/go-bricks/server"
+)
+
+type Module struct{}
+
+type Req struct{}
+
+type Resp struct{ ID string }
+
+func (m *Module) Name() string                   { return "mod" }
+func (m *Module) Init(deps *app.ModuleDeps) error { return failure }
+func (m *Module) Shutdown() error                 { return failure }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/item", m.get)
+}
+
+func (m *Module) get(req Req, ctx server.HandlerContext) (server.Result[Resp], server.IAPIError) {
+	err := m.check(req)
+	if err != nil {
+		return server.Result[Resp]{}, err
+	}
+	return server.NewResult(304, Resp{}), err
+}
+`
+	for _, tt := range []struct {
+		name        string
+		other       string
+		want        int
+		notModified bool
+	}{
+		{"predeclared", "package mod\n\nvar failure error\n", 304, false},
+		{"redeclared_in_another_file", "package mod\n\nvar failure, nil error\n", 0, true},
+		{"redeclared_in_another_package", "package main\n\nvar failure, nil error\n", 304, false},
+		{"redeclared_in_an_ignored_file", "//go:build ignore\n\npackage mod\n\nvar failure, nil error\n", 304, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, routes := analyzeProjectRoutes(t, map[string]string{"module.go": module, "other.go": tt.other})
+			require.Len(t, routes, 1)
+			assert.Equal(t, tt.want, routes[0].SuccessStatus)
+			assert.Equal(t, tt.notModified, routes[0].NotModified)
 		})
 	}
 }

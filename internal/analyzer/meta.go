@@ -39,7 +39,7 @@ const (
 	metaNoWrapperMsg   = "directive meta has no effect — the handler does not return server.ResultWithMeta[T] (or a pointer to one)"
 	metaRawMsg         = "directive meta has no effect — a WithRawResponse() route sends no envelope"
 	metaJOSEMsg        = "directive meta is not applied — meta inside a sealed JOSE envelope is not documented"
-	metaNoBodyMsg      = "directive meta has no effect — a 204 response has no body"
+	metaNoBodyMsg      = "directive meta has no effect — a 204 or 304 response has no body"
 	metaReservedMsg    = "directive meta: %s declares %q, a framework-managed meta key — meta not documented"
 )
 

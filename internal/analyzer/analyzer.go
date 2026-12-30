@@ -1204,7 +1204,7 @@ func (w *routeWalker) routeFromCall(call *ast.CallExpr, view bindingView) *model
 		handlerName, handler := w.a.extractHandlerInfo(call.Args[shape.handlerIdx()], w.astFile, w.filePath, w.structName)
 		route.HandlerName = handlerName
 		route.Request, route.Response = handler.request, handler.response
-		route.SuccessStatus = handler.successStatus
+		route.SuccessStatus, route.NotModified = handler.successStatus, handler.notModified
 		// Inferred error statuses land first; applyRouteDirectives unions the
 		// declared ones on top.
 		route.ErrorStatuses = handler.errorStatuses
@@ -1787,6 +1787,7 @@ type handlerAnalysis struct {
 	responseType  string // the payload type as written, for payload warnings
 	responseInst  string
 	successStatus int
+	notModified   bool // a 304 is served beside successStatus
 	errorStatuses []int
 	// wrapper is the result wrapper the handler's first result is.
 	wrapper models.ResultWrapper
@@ -2329,6 +2330,35 @@ func (a *ProjectAnalyzer) packageConstants(filePath, packageName string) map[str
 		}
 	}
 	return consts
+}
+
+// packageDeclares reports whether the package of the file at path declares name
+// as a package-level constant or variable, in a file some build compiles
+// (buildExcluded).
+func (a *ProjectAnalyzer) packageDeclares(path, name string) bool {
+	if path == "" {
+		return false
+	}
+	files, _ := a.parsePackageDir(filepath.Dir(path)) // cached: route analysis already parsed it
+	file, ok := files[path]
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(a.samePackageFiles(file, path), func(pf pkgFile) bool {
+		if pf.path != path && buildExcluded(pf.path, pf.file) {
+			return false
+		}
+		return slices.ContainsFunc(pf.file.Decls, func(d ast.Decl) bool { return declaresValue(d, name) })
+	})
+}
+
+// declaresValue reports whether decl declares a constant or variable called name.
+func declaresValue(decl ast.Decl, name string) bool {
+	gen, ok := decl.(*ast.GenDecl)
+	return ok && slices.ContainsFunc(gen.Specs, func(spec ast.Spec) bool {
+		vs, ok := spec.(*ast.ValueSpec)
+		return ok && slices.ContainsFunc(vs.Names, func(id *ast.Ident) bool { return id.Name == name })
+	})
 }
 
 // extractStringFromExpr extracts string value from an expression
@@ -3207,11 +3237,11 @@ func (a *ProjectAnalyzer) findHandlerInFile(
 			requestExpr:   requestExpr,
 			response:      response,
 			responseType:  responseType,
-			successStatus: a.extractSuccessStatus(funcDecl, serverAliases),
 			errorStatuses: a.inferErrorStatuses(funcDecl, serverAliases),
 			wrapper:       a.resultWrapperKind(funcDecl.Type.Results, serverAliases),
 			headers:       a.extractResponseHeaders(funcDecl, serverAliases),
 		}
+		h.successStatus, h.notModified = a.extractSuccessStatus(funcDecl, serverAliases)
 		// Defensive, like warnGenericPayload's check: today a payload holding an
 		// Instantiation never resolves to a TypeInfo.
 		if response == nil {
@@ -3248,34 +3278,75 @@ func (a *ProjectAnalyzer) findHandlerInFile(
 // resolves the first named result through the same bindings. A pointer
 // handler's `return &res, nil` and `return &server.Result[T]{...}, nil` resolve
 // as their value forms do (statusFromAddressOf).
-func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) int {
+//
+// A 304 is conditional in practice (an ETag match), so it does not take part in
+// last-wins: it is reported as notModified beside the status of the other
+// returns. It is the status itself only when the handler serves nothing else,
+// that is when every other return is recognizably an error's (knownError) and
+// no deferred closure can rewrite a named result (outputRewritable).
+// go-bricks drops the result beside a non-nil error, so such a return documents
+// no success status, whatever its result.
+func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) (status int, notModified bool) {
 	if funcDecl.Body == nil {
-		return 0
+		return 0, false
 	}
 	c := a.newBindingCollector(funcDecl, serverAliases)
 	c.collect()
-	status := 0
+	servesUnknown := false
 	c.walk(func(n ast.Node) {
-		if ret, ok := n.(*ast.ReturnStmt); ok {
-			if s := c.statusFromReturn(ret); s != 0 {
-				status = s // last-wins: keep scanning, terminal return is authoritative
-			}
+		ret, ok := n.(*ast.ReturnStmt)
+		if !ok || c.knownError(ret) {
+			return
+		}
+		switch s := c.statusFromReturn(ret); {
+		case s == http.StatusNotModified:
+			notModified = true
+			// A deferred write can still turn this 304 into another status.
+			servesUnknown = servesUnknown || c.outputRewritable(0)
+		case s != 0:
+			status = s // last-wins: keep scanning, terminal return is authoritative
+		default:
+			servesUnknown = true
 		}
 	})
-	return status
+	if notModified && status == 0 && !servesUnknown {
+		return http.StatusNotModified, false
+	}
+	return status, notModified
 }
 
 // resultBinding records what a local identifier was bound to inside a handler
-// body. status is the HTTP status the binding (plus any later `<ident>.Status =`
-// write) implies, 0 meaning "not resolvable". ambiguous marks an identifier bound
-// more than once: no flow analysis is attempted, so such a binding is unusable.
+// body. statuses are the HTTP statuses the binding, and then each later
+// `<ident>.Status =` write, give it, in source order. ambiguous marks an
+// identifier bound more than once: no flow analysis is attempted, so such a
+// binding is unusable.
 type resultBinding struct {
-	status    int
+	statuses  []statusWrite
 	ambiguous bool
 	// pointer marks a binding to an address (res := &server.Result[T]{...}):
 	// &res is then a **server.Result[T], which has no provider methods, so
 	// go-bricks serves it with the default status, never the wrapper's.
 	pointer bool
+}
+
+// statusWrite is the status a result variable holds from a position on, 0
+// meaning "not resolvable".
+type statusWrite struct {
+	from   token.Pos
+	status int
+}
+
+// statusAt returns the status the binding holds at pos, or 0 when it is
+// ambiguous or not bound yet. Its writes are statements of the body's own list,
+// which no goto can skip, so each one before pos has run by then.
+func (b *resultBinding) statusAt(pos token.Pos) int {
+	status := 0
+	for _, w := range b.statuses {
+		if !b.ambiguous && w.from <= pos {
+			status = w.status
+		}
+	}
+	return status
 }
 
 // bindingCollector accumulates the result bindings of one handler body, keyed
@@ -3293,6 +3364,11 @@ type bindingCollector struct {
 	// naked return returns.
 	outer       map[string]binding
 	namedResult varDeclKey
+	// outputs are all the named results in order, none when they are unnamed.
+	outputs []varDeclKey
+	// pointerResult marks a first result that is a pointer: whatever holds a
+	// copy of it can change the result it points to.
+	pointerResult bool
 	// closures are the body's function literals, whose nodes are skipped.
 	closures []ast.Node
 	// scopes is the binding chain in effect at the node being visited.
@@ -3302,6 +3378,110 @@ type bindingCollector struct {
 	shadows  shadowIndex
 	bindings map[varDeclKey]*resultBinding
 	accepted map[ast.Node]struct{}
+	// jumps marks a body with a goto, which can skip an assignment.
+	jumps bool
+	// rewritable are the variables a write at an unknown point can change: their
+	// address is taken, a closure assigns them, or a closure hands on the named
+	// pointer result.
+	rewritable map[varDeclKey]struct{}
+}
+
+// knownError reports whether a return's error cannot be nil: a go-bricks error
+// constructor call, or a variable an enclosing `if err != nil` checked. Any
+// other call may return nil, even one handed a checked error, and a deferred
+// closure may clear a named error result after the return.
+func (c *bindingCollector) knownError(ret *ast.ReturnStmt) bool {
+	if len(ret.Results) != 2 || c.outputRewritable(1) {
+		return false
+	}
+	switch e := ast.Unparen(ret.Results[1]).(type) {
+	case *ast.CallExpr:
+		return c.constructsError(e)
+	case *ast.Ident:
+		return c.checkedNonNil(e, ret)
+	}
+	return false
+}
+
+// outputRewritable reports whether the i-th result is a named one that can be
+// rewritten out of sight, so that a return statement's operand is not
+// necessarily what the caller receives. Nothing can write a blank result.
+func (c *bindingCollector) outputRewritable(i int) bool {
+	if i >= len(c.outputs) || c.outputs[i].name == "_" {
+		return false
+	}
+	_, ok := c.rewritable[c.outputs[i]]
+	return ok
+}
+
+// constructsError reports whether call is a go-bricks error constructor, or a
+// chain of WithDetails calls on one: WithDetails returns its receiver.
+func (c *bindingCollector) constructsError(call *ast.CallExpr) bool {
+	for {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "WithDetails" {
+			return c.analyzer.isErrorConstructorCall(call, c.serverAliases, c.shadows)
+		}
+		if call, ok = ast.Unparen(sel.X).(*ast.CallExpr); !ok {
+			return false
+		}
+	}
+}
+
+// checkedNonNil reports whether ret, which returns the variable id, sits in the
+// body of an if statement that checked that same variable against nil and does
+// not assign its name again. A variable that can be rewritten out of sight is
+// never known to be non-nil: one in rewritable, or a package-level one, which
+// any function called in between may assign.
+func (c *bindingCollector) checkedNonNil(id *ast.Ident, ret *ast.ReturnStmt) bool {
+	if _, local := c.scopes.resolve(id.Name, id.Pos()); !local {
+		return false
+	}
+	key := c.declAt(id, id.Pos())
+	if _, ok := c.rewritable[key]; ok {
+		return false
+	}
+	found := false
+	ast.Inspect(c.body, func(n ast.Node) bool {
+		stmt, ok := n.(*ast.IfStmt)
+		if ok && withinAny([]ast.Node{stmt.Body}, ret) && c.declAt(id, stmt.Cond.Pos()) == key &&
+			!c.shadowsNil(stmt.Cond.Pos()) && requiresNonNil(stmt.Cond, id.Name) && !assignsName(stmt.Body, id.Name) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// shadowsNil reports whether a declaration in scope at pos hides the
+// predeclared nil, so that a comparison with nil there proves nothing.
+func (c *bindingCollector) shadowsNil(pos token.Pos) bool {
+	_, shadowed := c.scopes.resolve("nil", pos)
+	return shadowed || c.analyzer.packageDeclares(c.analyzer.fileSet.Position(pos).Filename, "nil")
+}
+
+// requiresNonNil reports whether cond holds only when name is not nil: it is
+// `name != nil`, or an && with that on either side.
+func requiresNonNil(cond ast.Expr, name string) bool {
+	b, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+	if b.Op == token.LAND {
+		return requiresNonNil(b.X, name) || requiresNonNil(b.Y, name)
+	}
+	id, ok := ast.Unparen(b.X).(*ast.Ident)
+	return ok && b.Op == token.NEQ && id.Name == name && isNilIdent(b.Y)
+}
+
+// assignsName reports whether body assigns or declares a variable called name.
+func assignsName(body *ast.BlockStmt, name string) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		found = found || slices.ContainsFunc(assignmentTargets(n), func(id *ast.Ident) bool { return id.Name == name })
+		return !found
+	})
+	return found
 }
 
 // statusFromReturn resolves the success status a single return statement
@@ -3318,13 +3498,13 @@ type bindingCollector struct {
 // explicit 200 and, under last-wins, override the handler's real success status.
 func (c *bindingCollector) statusFromReturn(ret *ast.ReturnStmt) int {
 	if len(ret.Results) == 0 {
-		return c.boundStatus(c.namedResult)
+		return c.boundStatus(c.namedResult, ret.Pos())
 	}
 	switch res := ret.Results[0].(type) {
 	case *ast.CallExpr:
 		return c.analyzer.statusFromServerCall(res, c.serverAliases, c.shadows)
 	case *ast.Ident:
-		return c.boundStatus(c.declAt(res, res.Pos()))
+		return c.boundStatus(c.declAt(res, res.Pos()), ret.Pos())
 	case *ast.CompositeLit:
 		if returnsNilError(ret) {
 			return c.analyzer.statusFromResultLiteral(res, c.serverAliases, c.shadows)
@@ -3356,7 +3536,7 @@ func (c *bindingCollector) statusFromAddressOf(ret *ast.ReturnStmt, u *ast.Unary
 		if b, ok := c.bindings[key]; ok && b.pointer {
 			return 0
 		}
-		return c.boundStatus(key)
+		return c.boundStatus(key, ret.Pos())
 	}
 	return 0
 }
@@ -3367,11 +3547,11 @@ func isAddressOf(expr ast.Expr) bool {
 	return ok && u.Op == token.AND
 }
 
-// boundStatus returns the status of an unambiguous binding of a declaration,
-// or 0 when it is unbound or bound ambiguously.
-func (c *bindingCollector) boundStatus(key varDeclKey) int {
-	if b, ok := c.bindings[key]; ok && !b.ambiguous {
-		return b.status
+// boundStatus returns the status an unambiguous binding of a declaration holds
+// at pos, or 0 when it is unbound there or bound ambiguously.
+func (c *bindingCollector) boundStatus(key varDeclKey, pos token.Pos) int {
+	if b, ok := c.bindings[key]; ok {
+		return b.statusAt(pos)
 	}
 	return 0
 }
@@ -3397,6 +3577,31 @@ func firstNamedResult(funcDecl *ast.FuncDecl) string {
 	return results.List[0].Names[0].Name
 }
 
+// namedOutputs returns the declarations of a function's named results in order,
+// or none when they are unnamed. The function must have a body.
+func namedOutputs(funcDecl *ast.FuncDecl) []varDeclKey {
+	if funcDecl.Type.Results == nil {
+		return nil
+	}
+	var outputs []varDeclKey
+	for _, field := range funcDecl.Type.Results.List {
+		for _, name := range field.Names {
+			outputs = append(outputs, varDeclKey{name: name.Name, from: funcDecl.Body.Pos()})
+		}
+	}
+	return outputs
+}
+
+// returnsPointer reports whether a function's first result is a pointer.
+func returnsPointer(funcDecl *ast.FuncDecl) bool {
+	results := funcDecl.Type.Results
+	if results == nil || len(results.List) == 0 {
+		return false
+	}
+	_, ok := ast.Unparen(results.List[0].Type).(*ast.StarExpr)
+	return ok
+}
+
 // newBindingCollector prepares a collector for a handler that has a body.
 func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) *bindingCollector {
 	body := funcDecl.Body
@@ -3406,10 +3611,13 @@ func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAlia
 		body:          body,
 		outer:         funcTypeBindings(funcDecl.Type, receiverVarName(funcDecl.Recv), body.Pos()),
 		namedResult:   varDeclKey{name: firstNamedResult(funcDecl), from: body.Pos()},
+		outputs:       namedOutputs(funcDecl),
+		pointerResult: returnsPointer(funcDecl),
 		closures:      functionLiterals(body),
 		shadows:       newShadowIndex(funcDecl),
 		bindings:      make(map[varDeclKey]*resultBinding),
 		accepted:      make(map[ast.Node]struct{}),
+		rewritable:    make(map[varDeclKey]struct{}),
 	}
 }
 
@@ -3430,7 +3638,14 @@ func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAlia
 // Pass 1 skips nested closures for the same reason extractSuccessStatus does:
 // their locals are not the handler's. Pass 2 reads them, since a closure can
 // write a variable it captures; a variable it declares is another one.
+//
+// With a goto in the body, pass 1 reads declarations only: a jump can skip any
+// other assignment, so pass 2 invalidates the variables those target.
 func (c *bindingCollector) collect() {
+	c.walk(func(n ast.Node) {
+		branch, ok := n.(*ast.BranchStmt)
+		c.jumps = c.jumps || (ok && branch.Tok == token.GOTO)
+	})
 	c.walk(func(n ast.Node) {
 		if stmt, ok := n.(ast.Stmt); ok && slices.Contains(c.body.List, stmt) {
 			c.recordTopLevel(stmt)
@@ -3439,6 +3654,7 @@ func (c *bindingCollector) collect() {
 	walkScoped(c.body, c.outer, func(n ast.Node, scopes constScopes) {
 		c.scopes = scopes
 		c.markAmbiguous(n)
+		c.markRewritable(n)
 	})
 }
 
@@ -3479,7 +3695,7 @@ func (c *bindingCollector) recordAssign(stmt *ast.AssignStmt) {
 	if len(stmt.Lhs) != 1 || len(stmt.Rhs) != 1 {
 		return
 	}
-	if stmt.Tok != token.DEFINE && stmt.Tok != token.ASSIGN {
+	if stmt.Tok != token.DEFINE && (stmt.Tok != token.ASSIGN || c.jumps) {
 		return
 	}
 	switch lhs := stmt.Lhs[0].(type) {
@@ -3523,13 +3739,13 @@ func (c *bindingCollector) bindResult(id *ast.Ident, rhs ast.Expr, end token.Pos
 		return
 	}
 	c.bindings[key] = &resultBinding{
-		status:  c.analyzer.statusFromBoundExpr(rhs, c.serverAliases, c.shadows),
-		pointer: isAddressOf(rhs),
+		statuses: []statusWrite{{from: end, status: c.analyzer.statusFromBoundExpr(rhs, c.serverAliases, c.shadows)}},
+		pointer:  isAddressOf(rhs),
 	}
 }
 
 // recordStatusWrite applies an unconditional `<ident>.Status = <expr>` write to
-// an existing binding; the last write in source order wins. A write whose value
+// an existing binding, for the returns after it. A write whose value
 // cannot be resolved (a variable, a computed expression) clears the status rather
 // than leaving the stale bound one in place — the handler demonstrably overrides
 // it with something this analyzer cannot read. Reports whether the write applied
@@ -3546,9 +3762,7 @@ func (c *bindingCollector) recordStatusWrite(lhs *ast.SelectorExpr, rhs ast.Expr
 	if !ok {
 		return false
 	}
-	if !binding.ambiguous {
-		binding.status = successStatusFromArg(rhs, c.shadows)
-	}
+	binding.statuses = append(binding.statuses, statusWrite{from: rhs.End(), status: successStatusFromArg(rhs, c.shadows)})
 	return true
 }
 
@@ -3565,6 +3779,22 @@ func (c *bindingCollector) markAmbiguous(n ast.Node) {
 		if binding, ok := c.bindings[c.declAt(id, n.End())]; ok {
 			binding.ambiguous = true
 		}
+	}
+}
+
+// markRewritable records the variable whose address n takes, and those n assigns
+// inside a closure.
+func (c *bindingCollector) markRewritable(n ast.Node) {
+	if e, ok := n.(*ast.UnaryExpr); ok && e.Op == token.AND {
+		if id := addressedIdent(e.X); id != nil {
+			c.rewritable[c.declAt(id, id.Pos())] = struct{}{}
+		}
+	}
+	if !withinAny(c.closures, n) {
+		return
+	}
+	for _, id := range assignmentTargets(n) {
+		c.rewritable[c.declAt(id, n.End())] = struct{}{}
 	}
 }
 
@@ -3607,13 +3837,18 @@ func (c *bindingCollector) markReferences(n ast.Node) bool {
 }
 
 // markIfBound invalidates the binding id names, if it has one; with pointerOnly,
-// only a binding to an address.
+// only a binding to an address. A named pointer result is rewritable once a
+// closure, which can run after the return, gives it another name.
 func (c *bindingCollector) markIfBound(id *ast.Ident, pointerOnly bool) {
 	if id == nil {
 		return
 	}
-	if binding, ok := c.bindings[c.declAt(id, id.Pos())]; ok && (binding.pointer || !pointerOnly) {
+	key := c.declAt(id, id.Pos())
+	if binding, ok := c.bindings[key]; ok && (binding.pointer || !pointerOnly) {
 		binding.ambiguous = true
+	}
+	if c.pointerResult && len(c.outputs) > 0 && c.outputs[0] == key && withinAny(c.closures, id) {
+		c.rewritable[key] = struct{}{}
 	}
 }
 
@@ -3894,14 +4129,14 @@ func (a *ProjectAnalyzer) populateHandler(h *handlerAnalysis, astFile *ast.File,
 }
 
 // markBodiless marks the response of a handler whose resolved success status
-// is 204 NoContent and reports true. go-bricks writes a 204 with no body
+// is 204 or 304 and reports true. go-bricks writes either with no body
 // whatever the payload (its envelope, raw and JOSE writers all short-circuit),
 // so the route is documented like server.NoContent(). The payload's Name and
 // Shape are kept, so doctor still counts a named or builtin payload as typed;
 // a payload that resolved to no TypeInfo (a generic instantiation) gets a bare
 // NoContent marker.
 func markBodiless(h *handlerAnalysis) bool {
-	if h.successStatus != http.StatusNoContent {
+	if h.successStatus != http.StatusNoContent && h.successStatus != http.StatusNotModified {
 		return false
 	}
 	if h.response == nil {

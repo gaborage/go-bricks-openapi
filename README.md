@@ -241,6 +241,14 @@ Inference does not touch the success response. A 4xx/5xx returned as a non-error
 `Result` — `server.NewResult(http.StatusNotFound, x)`, `Result{Status: 409}` —
 is a misuse the tool does not model: the operation keeps its `200` default.
 
+A `304` result (`server.NewResult(http.StatusNotModified, x)`) has no body, as
+go-bricks sends it. It is documented beside the success response, as for an ETag
+match, or in its place when every other return is an error's: one from a
+go-bricks error constructor, or one that an enclosing `if err != nil` checked. A
+returned error that may be nil keeps the success response. As with any success
+status, one written to a result variable inside a branch
+(`res.Status = http.StatusNotModified`) is not read.
+
 An unknown `//openapi:<name>`, an argument on `//openapi:public`, a
 malformed or out-of-range `errors` token, missing, unknown or extra
 `schema` arguments, and a `meta` argument that is missing, generic or not one
@@ -251,7 +259,7 @@ raises exactly one warning, located at the directive and naming the first
 check it fails: its type does not resolve to a struct in this module, is
 generic or is a Marshaler type; its lines name conflicting types; it has no
 effect on the route (no `ResultWithMeta[T]` result, `WithRawResponse()`, a
-sealed JOSE envelope, a `204`); or its type declares a framework-managed meta
+sealed JOSE envelope, a `204`, or a `304` as its only success response); or its type declares a framework-managed meta
 key. A recognised directive outside its
 placement (a Detached directive) raises the same kind of warning, once per
 comment group and located at its first recognised directive:
