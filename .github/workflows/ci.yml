@@ -182,8 +182,9 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@36fe29c8f9dc696b104db0f7d49d1a87d2bbcd5b
+        uses: golangci/golangci-lint-action@82606bf257cbaff209d206a39f5134f0cfbfd2ee  # v9.2.1
         with:
+          # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
           version: v2.14.0
           args: --timeout=5m
 
@@ -205,6 +206,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Install gosec
+        # renovate: datasource=go depName=github.com/securego/gosec/v2
         run: go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
 
       - name: Run Gosec Security Scanner
@@ -276,7 +278,7 @@ jobs:
         # configured (forks never see the secret), so CI stays green for
         # external contributors and until SonarCloud is wired up.
         if: ${{ env.SONAR_TOKEN != '' }}
-        uses: SonarSource/sonarqube-scan-action@f099b441665cb71b0414100cfaf6d835492cee5f
+        uses: SonarSource/sonarqube-scan-action@55e44800a8f495208cce6e4e82f5dedb45fcf0ef  # v7.2.0
         with:
           # Block on the server-computed quality gate. Without this the scan
           # exits SUCCESS the instant the report uploads — regardless of whether
