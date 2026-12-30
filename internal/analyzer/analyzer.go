@@ -3586,10 +3586,8 @@ func (c *bindingCollector) markReferences(n ast.Node) bool {
 		}
 	case *ast.Ident:
 		c.markIfBound(e, true)
-	case *ast.KeyValueExpr:
-		// The key may be a field name, which names no variable.
-		ast.Inspect(e.Value, c.markReferences)
-		return false
+	case *ast.CompositeLit:
+		c.markKeyReferences(e)
 	case *ast.SelectorExpr:
 		// res.Data reads a field, but wrap(&res).Data holds a call to look into.
 		_, isIdent := ast.Unparen(e.X).(*ast.Ident)
@@ -3597,10 +3595,29 @@ func (c *bindingCollector) markReferences(n ast.Node) bool {
 			ast.Inspect(e.X, c.markReferences)
 		}
 		return false
+	case *ast.KeyValueExpr:
+		// markKeyReferences has looked into the key.
+		ast.Inspect(e.Value, c.markReferences)
+		return false
 	case *ast.StarExpr, *ast.BinaryExpr, *ast.FuncLit:
 		return false
 	}
 	return true
+}
+
+// markKeyReferences applies markReferences to the keys of a composite literal. An
+// identifier key names a variable only in a map: in a struct it is a field.
+func (c *bindingCollector) markKeyReferences(lit *ast.CompositeLit) {
+	_, isMap := lit.Type.(*ast.MapType)
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if _, isIdent := kv.Key.(*ast.Ident); isMap || !isIdent {
+			ast.Inspect(kv.Key, c.markReferences)
+		}
+	}
 }
 
 // markIfBound invalidates the binding id names, if it has one; with pointerOnly,
@@ -3625,7 +3642,8 @@ func addressedIdent(x ast.Expr) *ast.Ident {
 	return id
 }
 
-// assignedValues returns the expressions whose values a node gives to variables.
+// assignedValues returns the expressions whose values a node gives to variables
+// or sends to a channel, from which a variable may receive them.
 // A value given only to the blank identifier is not one.
 func assignedValues(n ast.Node) []ast.Expr {
 	switch s := n.(type) {
@@ -3637,8 +3655,11 @@ func assignedValues(n ast.Node) []ast.Expr {
 			lhs[i] = name
 		}
 		return namedValues(lhs, s.Values)
+	case *ast.SendStmt:
+		return []ast.Expr{s.Value}
 	case *ast.RangeStmt:
-		if s.Value != nil && !isBlank(s.Value) {
+		// Ranging over a map or a channel gives its references to the key.
+		if s.Key != nil {
 			return []ast.Expr{s.X}
 		}
 	}

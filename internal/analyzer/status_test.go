@@ -396,6 +396,11 @@ func TestExtractSuccessStatusShadowedResult(t *testing.T) {
 		{"write_through_address_in_a_field", fmt.Sprintf(branch, "res := holder{r: &res}\n\t\tres.r.Status = 202"), 0},
 		{"write_through_address_from_a_call", fmt.Sprintf(branch, "res, ok := wrap(&res)\n\t\tres.Status = 202\n\t\t_ = ok"), 0},
 		{"write_through_ranged_address", fmt.Sprintf(branch, "for _, res := range []*server.Result[Resp]{&res} {\n\t\t\tres.Status = 202\n\t\t}"), 0},
+		{"write_through_address_in_a_map_key", fmt.Sprintf(branch, "res := map[*server.Result[Resp]]bool{&res: true}\n\t\tfor p := range res {\n\t\t\tp.Status = 202\n\t\t}"), 0},
+		{"write_through_ranged_map_key", fmt.Sprintf(branch, "for res := range map[*server.Result[Resp]]bool{&res: true} {\n\t\t\tres.Status = 202\n\t\t}"), 0},
+		{"write_through_pointer_in_a_map_key", "\tres := &server.Result[Resp]{Status: 201}\n\tif req.Dry {\n\t\tfor res := range map[*server.Result[Resp]]bool{res: true} {" +
+			"\n\t\t\tres.Status = 202\n\t\t}\n\t}\n\treturn res, nil", 0},
+		{"write_through_received_address", fmt.Sprintf(branch, "ch <- &res\n\t\tres := <-ch\n\t\tres.Status = 202"), 0},
 		{"write_through_status_address", fmt.Sprintf(branch, "res := &res.Status\n\t\t*res = 202"), 0},
 		{"write_through_address_in_a_selected_call", fmt.Sprintf(branch, "res := wrap(&res).r\n\t\tres.Status = 202"), 0},
 		{"address_of_shadow_in_a_slice", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tps := []*server.Result[Resp]{&res}\n\t\tps[0].Status = 202"), 201},
