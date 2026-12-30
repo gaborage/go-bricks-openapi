@@ -39,7 +39,7 @@ GOLANGCI := $(GOBIN_DIR)/golangci-lint
 # Pinned redocly CLI version for the structural-validation gate. Pinned (not
 # @latest) so an upstream release cannot silently change the gate or break CI.
 # renovate: datasource=npm depName=@redocly/cli
-REDOCLY_VERSION := 2.31.5
+REDOCLY_VERSION := 2.99.0
 # Fixture project the spec gate generates from, plus a throwaway output path.
 # nested_schema is the richest fixture (recursive $refs, nested + sliced structs),
 # so redocly validates the hardest case the generator produces.
