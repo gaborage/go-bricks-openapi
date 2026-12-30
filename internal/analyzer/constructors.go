@@ -158,26 +158,29 @@ func (a *ProjectAnalyzer) inferErrorStatuses(funcDecl *ast.FuncDecl, serverAlias
 // A qualifier the body itself declares — `server := newFake()`, or a parameter
 // named `server` — names that local, not the import, and contributes nothing.
 func (a *ProjectAnalyzer) errorStatusFromCall(call *ast.CallExpr, serverAliases map[string]struct{}, shadows shadowIndex) int {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
+	if !a.isErrorConstructorCall(call, serverAliases, shadows) {
 		return 0
 	}
-	pkg, ok := sel.X.(*ast.Ident)
-	if !ok || !a.aliasContains(serverAliases, pkg.Name, frameworkPkgServer) {
-		return 0
-	}
-	if shadows.shadows(pkg.Name, pkg.Pos()) {
-		return 0
-	}
-	spec, ok := constructorStatus[sel.Sel.Name]
-	if !ok || !spec.isError {
-		return 0
-	}
-	code := spec.resolve(call.Args, shadows)
+	code := constructorStatus[call.Fun.(*ast.SelectorExpr).Sel.Name].resolve(call.Args, shadows)
 	if code < errorStatusMin || code > errorStatusMax {
 		return 0
 	}
 	return code
+}
+
+// isErrorConstructorCall reports whether call is a go-bricks error constructor,
+// whatever status it resolves to. It qualifies the call as errorStatusFromCall
+// describes.
+func (a *ProjectAnalyzer) isErrorConstructorCall(call *ast.CallExpr, serverAliases map[string]struct{}, shadows shadowIndex) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || !a.aliasContains(serverAliases, pkg.Name, frameworkPkgServer) || shadows.shadows(pkg.Name, pkg.Pos()) {
+		return false
+	}
+	return constructorStatus[sel.Sel.Name].isError
 }
 
 // mergeErrorStatuses unions added into existing, returning a sorted,

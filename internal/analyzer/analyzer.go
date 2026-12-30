@@ -3253,7 +3253,7 @@ func (a *ProjectAnalyzer) findHandlerInFile(
 // A 304 is conditional in practice (an ETag match), so it does not take part in
 // last-wins: it is reported as notModified beside the status of the other
 // returns. It is the status itself only when the handler serves nothing else,
-// that is when every other return is an error's (servesNothing).
+// that is when every other return is recognizably an error's (servesNothing).
 func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) (status int, notModified bool) {
 	if funcDecl.Body == nil {
 		return 0, false
@@ -3271,7 +3271,7 @@ func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAli
 			notModified = true
 		case s != 0:
 			status = s // last-wins: keep scanning, terminal return is authoritative
-		case !servesNothing(ret):
+		case !c.servesNothing(ret):
 			servesUnknown = true
 		}
 	})
@@ -3281,30 +3281,38 @@ func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAli
 	return status, notModified
 }
 
-// servesNothing reports whether a return is recognizably an error's: a wrapper
-// literal, its address taken or not, or nil as the result, and an error that is
-// not the nil identifier. go-bricks drops the result whenever the error is
-// non-nil. A variable or a call (return res, err) may still be served.
-func servesNothing(ret *ast.ReturnStmt) bool {
-	if len(ret.Results) != 2 || returnsNilError(ret) {
-		return false
-	}
-	result := stripAddressOf(ret.Results[0])
-	_, literal := result.(*ast.CompositeLit)
-	return literal || isNilIdent(result)
-}
-
 // resultBinding records what a local identifier was bound to inside a handler
-// body. status is the HTTP status the binding (plus any later `<ident>.Status =`
-// write) implies, 0 meaning "not resolvable". ambiguous marks an identifier bound
-// more than once: no flow analysis is attempted, so such a binding is unusable.
+// body. statuses are the HTTP statuses the binding, and then each later
+// `<ident>.Status =` write, give it, in source order. ambiguous marks an
+// identifier bound more than once: no flow analysis is attempted, so such a
+// binding is unusable.
 type resultBinding struct {
-	status    int
+	statuses  []statusWrite
 	ambiguous bool
 	// pointer marks a binding to an address (res := &server.Result[T]{...}):
 	// &res is then a **server.Result[T], which has no provider methods, so
 	// go-bricks serves it with the default status, never the wrapper's.
 	pointer bool
+}
+
+// statusWrite is the status a result variable holds from a position on, 0
+// meaning "not resolvable".
+type statusWrite struct {
+	from   token.Pos
+	status int
+}
+
+// statusAt returns the status the binding holds at pos, or 0 when it is
+// ambiguous or not bound yet. Its writes are statements of the body's own list,
+// so each one before pos has run by then.
+func (b *resultBinding) statusAt(pos token.Pos) int {
+	status := 0
+	for _, w := range b.statuses {
+		if !b.ambiguous && w.from <= pos {
+			status = w.status
+		}
+	}
+	return status
 }
 
 // bindingCollector accumulates the result bindings of one handler body, keyed
@@ -3333,6 +3341,76 @@ type bindingCollector struct {
 	accepted map[ast.Node]struct{}
 }
 
+// servesNothing reports whether a return is recognizably an error's: a wrapper
+// literal, its address taken or not, or nil as the result, and an error known
+// not to be nil. go-bricks drops the result only when the error is non-nil, so
+// an error that may be nil, like a returned variable or call (return res, err),
+// may still serve the default response.
+func (c *bindingCollector) servesNothing(ret *ast.ReturnStmt) bool {
+	if len(ret.Results) != 2 || !c.knownError(ret) {
+		return false
+	}
+	result := stripAddressOf(ret.Results[0])
+	_, literal := result.(*ast.CompositeLit)
+	return literal || isNilIdent(result)
+}
+
+// knownError reports whether a return's error cannot be nil: a go-bricks error
+// constructor call, or a variable an enclosing `if err != nil` checked, returned
+// as it is or handed to a call that converts it (return nil, toAPIError(err)).
+func (c *bindingCollector) knownError(ret *ast.ReturnStmt) bool {
+	expr := ast.Unparen(ret.Results[1])
+	candidates := []ast.Expr{expr}
+	if call, ok := expr.(*ast.CallExpr); ok {
+		if c.analyzer.isErrorConstructorCall(call, c.serverAliases, c.shadows) {
+			return true
+		}
+		candidates = call.Args
+	}
+	return slices.ContainsFunc(candidates, func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && c.checkedNonNil(id.Name, ret)
+	})
+}
+
+// checkedNonNil reports whether ret sits in the body of an if statement that
+// checked name against nil and does not assign name again.
+func (c *bindingCollector) checkedNonNil(name string, ret *ast.ReturnStmt) bool {
+	found := false
+	ast.Inspect(c.body, func(n ast.Node) bool {
+		stmt, ok := n.(*ast.IfStmt)
+		if ok && withinAny([]ast.Node{stmt.Body}, ret) && requiresNonNil(stmt.Cond, name) && !assignsName(stmt.Body, name) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// requiresNonNil reports whether cond holds only when name is not nil: it is
+// `name != nil`, or an && with that on either side.
+func requiresNonNil(cond ast.Expr, name string) bool {
+	b, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+	if b.Op == token.LAND {
+		return requiresNonNil(b.X, name) || requiresNonNil(b.Y, name)
+	}
+	id, ok := ast.Unparen(b.X).(*ast.Ident)
+	return ok && b.Op == token.NEQ && id.Name == name && isNilIdent(b.Y)
+}
+
+// assignsName reports whether body assigns or declares a variable called name.
+func assignsName(body *ast.BlockStmt, name string) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		found = found || slices.ContainsFunc(assignmentTargets(n), func(id *ast.Ident) bool { return id.Name == name })
+		return !found
+	})
+	return found
+}
+
 // statusFromReturn resolves the success status a single return statement
 // documents: a direct server-constructor call, an identifier previously bound
 // to one (or to a Result composite literal), a Result composite literal returned
@@ -3347,13 +3425,13 @@ type bindingCollector struct {
 // explicit 200 and, under last-wins, override the handler's real success status.
 func (c *bindingCollector) statusFromReturn(ret *ast.ReturnStmt) int {
 	if len(ret.Results) == 0 {
-		return c.boundStatus(c.namedResult)
+		return c.boundStatus(c.namedResult, ret.Pos())
 	}
 	switch res := ret.Results[0].(type) {
 	case *ast.CallExpr:
 		return c.analyzer.statusFromServerCall(res, c.serverAliases, c.shadows)
 	case *ast.Ident:
-		return c.boundStatus(c.declAt(res, res.Pos()))
+		return c.boundStatus(c.declAt(res, res.Pos()), ret.Pos())
 	case *ast.CompositeLit:
 		if returnsNilError(ret) {
 			return c.analyzer.statusFromResultLiteral(res, c.serverAliases, c.shadows)
@@ -3385,7 +3463,7 @@ func (c *bindingCollector) statusFromAddressOf(ret *ast.ReturnStmt, u *ast.Unary
 		if b, ok := c.bindings[key]; ok && b.pointer {
 			return 0
 		}
-		return c.boundStatus(key)
+		return c.boundStatus(key, ret.Pos())
 	}
 	return 0
 }
@@ -3396,11 +3474,11 @@ func isAddressOf(expr ast.Expr) bool {
 	return ok && u.Op == token.AND
 }
 
-// boundStatus returns the status of an unambiguous binding of a declaration,
-// or 0 when it is unbound or bound ambiguously.
-func (c *bindingCollector) boundStatus(key varDeclKey) int {
-	if b, ok := c.bindings[key]; ok && !b.ambiguous {
-		return b.status
+// boundStatus returns the status an unambiguous binding of a declaration holds
+// at pos, or 0 when it is unbound there or bound ambiguously.
+func (c *bindingCollector) boundStatus(key varDeclKey, pos token.Pos) int {
+	if b, ok := c.bindings[key]; ok {
+		return b.statusAt(pos)
 	}
 	return 0
 }
@@ -3548,13 +3626,13 @@ func (c *bindingCollector) bindResult(id *ast.Ident, rhs ast.Expr, end token.Pos
 		return
 	}
 	c.bindings[key] = &resultBinding{
-		status:  c.analyzer.statusFromBoundExpr(rhs, c.serverAliases, c.shadows),
-		pointer: isAddressOf(rhs),
+		statuses: []statusWrite{{from: end, status: c.analyzer.statusFromBoundExpr(rhs, c.serverAliases, c.shadows)}},
+		pointer:  isAddressOf(rhs),
 	}
 }
 
 // recordStatusWrite applies an unconditional `<ident>.Status = <expr>` write to
-// an existing binding; the last write in source order wins. A write whose value
+// an existing binding, for the returns after it. A write whose value
 // cannot be resolved (a variable, a computed expression) clears the status rather
 // than leaving the stale bound one in place — the handler demonstrably overrides
 // it with something this analyzer cannot read. Reports whether the write applied
@@ -3571,9 +3649,7 @@ func (c *bindingCollector) recordStatusWrite(lhs *ast.SelectorExpr, rhs ast.Expr
 	if !ok {
 		return false
 	}
-	if !binding.ambiguous {
-		binding.status = successStatusFromArg(rhs, c.shadows)
-	}
+	binding.statuses = append(binding.statuses, statusWrite{from: rhs.End(), status: successStatusFromArg(rhs, c.shadows)})
 	return true
 }
 

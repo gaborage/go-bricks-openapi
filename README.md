@@ -233,7 +233,9 @@ is a misuse the tool does not model: the operation keeps its `200` default.
 
 A `304` result (`server.NewResult(http.StatusNotModified, x)`) has no body, as
 go-bricks sends it. It is documented beside the success response, as for an ETag
-match, or in its place when the handler serves nothing else. As with any success
+match, or in its place when every other return is an error's: one from a
+go-bricks error constructor, or one that an enclosing `if err != nil` checked. A
+returned error that may be nil keeps the success response. As with any success
 status, one written to a result variable inside a branch
 (`res.Status = http.StatusNotModified`) is not read.
 
