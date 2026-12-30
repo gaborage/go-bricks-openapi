@@ -28,9 +28,9 @@ paths:
           schema:
             type: integer
             format: int64
-            example: 18446744073709551615
+            example: 9223372036854775807
             minimum: 0
-          example: 18446744073709551615
+          example: 9223372036854775807
       responses:
         "200":
           description: Successful response
@@ -149,7 +149,6 @@ components:
         max_u:
           type: integer
           format: int64
-          example: 18446744073709551615
           minimum: 0
         name:
           type: string
@@ -157,7 +156,6 @@ components:
         named_u:
           type: integer
           format: int64
-          example: 9223372036854775808
           minimum: 0
         narrow:
           type: integer
@@ -169,7 +167,6 @@ components:
         ptr_u:
           type: integer
           format: int64
-          example: 9223372036854775808
           minimum: 0
           nullable: true
         ratio:

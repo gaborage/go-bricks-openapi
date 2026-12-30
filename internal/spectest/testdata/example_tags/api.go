@@ -23,9 +23,9 @@ func (m *Module) Shutdown() error                 { return nil }
 // integer — kept, and emitted on both the parameter and its schema.
 type ListItemsReq struct {
 	Limit int `query:"limit" example:"25"`
-	// Cursor is an unsigned query parameter above MaxInt64: kept on both the
-	// parameter and its schema (#104).
-	Cursor uint64 `query:"cursor" example:"18446744073709551615"`
+	// Cursor is an unsigned query parameter at MaxInt64, the largest example
+	// format int64 allows: kept on both the parameter and its schema.
+	Cursor uint64 `query:"cursor" example:"9223372036854775807"`
 }
 
 // Counter is a local named unsigned type: it resolves to uint64.
@@ -52,9 +52,8 @@ type CreateItemReq struct {
 	Kids   []string `json:"kids" example:"nope"`
 	Amount float64  `json:"amount" validate:"gt=10" example:"10"`
 
-	// Unsigned examples above math.MaxInt64 (#104). MaxU, NamedU and PtrU are
-	// kept as uint64 values; OverU exceeds MaxUint64 and SignedU is a signed
-	// int64 (min=0 emits the same schema as uint64), so both are dropped.
+	// Examples above math.MaxInt64, all dropped: format int64 does not hold
+	// them, although uint64 holds all but OverU's.
 	MaxU    uint64  `json:"max_u" example:"18446744073709551615"`
 	NamedU  Counter `json:"named_u" example:"9223372036854775808"`
 	PtrU    *uint   `json:"ptr_u" example:"9223372036854775808"`
