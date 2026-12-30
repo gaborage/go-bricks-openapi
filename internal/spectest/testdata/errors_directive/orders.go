@@ -1,6 +1,6 @@
 // Package orders exercises the //openapi:errors comment Directive: the declared
 // statuses join the unconditional 400/500 baseline on a JSON route, union with
-// the JOSE 401/415 pre-trust catalog (deduplicating silently) on a sealed
+// the JOSE 401/415 pre-trust catalog (each code documented once) on a sealed
 // route, and a malformed token is diagnosed while its well-formed siblings
 // still apply. A directive-free route pins the untouched baseline.
 package orders
@@ -42,7 +42,8 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 	//openapi:errors 404, 409
 	server.POST(hr, r, "/v1/orders", m.create, server.WithTags("orders"))
 
-	// A JOSE route: 403 is new, 401 dedupes against the pre-trust catalog.
+	// A JOSE route: 403 is new and sealed only; 401 is also in the pre-trust
+	// catalog, so it gains the sealed form beside the plaintext one.
 	//openapi:errors 403, 401
 	server.POST(hr, r, "/v1/orders/sealed", m.createSealed, server.WithTags("orders"))
 

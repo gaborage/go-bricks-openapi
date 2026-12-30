@@ -32,6 +32,7 @@ type CreateTokenResponse struct {
 // RegisterRoutes registers the module's HTTP routes.
 func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
 	server.POST(hr, r, "/v1/tokens", m.createToken, server.WithTags("vts"))
+	server.POST(hr, r, "/v1/tokens/search", m.searchTokens, server.WithTags("vts"))
 }
 
 // createToken's response is wrapped in server.Result[T]. The analyzer unwraps
@@ -39,8 +40,16 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 // generated 200 shows application/jose per the response struct's jose tag —
 // not the standard application/json SuccessResponse envelope. The request
 // side is detected the same way, so the requestBody is application/jose and
-// the 4xx references JOSEErrorEnvelope. This fixture exercises the full
-// JOSE-response round-trip end-to-end.
+// the errors before inbound verify reference JOSEErrorEnvelope, while the 400
+// and 500 also carry the sealed form of the ones after it (issue 201). This
+// fixture exercises the full JOSE-response round-trip end-to-end.
 func (m *Module) createToken(req CreateTokenRequest, ctx server.HandlerContext) (server.Result[CreateTokenResponse], server.IAPIError) {
 	return server.NewResult(http.StatusOK, CreateTokenResponse{}), nil
+}
+
+// searchTokens returns a server.ResultWithMeta[T], whose whole {data, meta}
+// envelope is sealed, so the 200 describes that envelope and not a bare
+// CreateTokenResponse (issue 145).
+func (m *Module) searchTokens(req CreateTokenRequest, ctx server.HandlerContext) (server.ResultWithMeta[CreateTokenResponse], server.IAPIError) {
+	return server.NewResultWithMeta(http.StatusOK, CreateTokenResponse{}, map[string]any{"total": 1}), nil
 }
