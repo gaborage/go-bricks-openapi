@@ -453,7 +453,7 @@ func TestExtractSuccessStatusNotModified(t *testing.T) {
 		{"only_beside_error_literal", match + "\treturn server.Result[Resp]{}, server.NewNotFoundError(\"item\")", 304, false},
 		{"only_beside_nil_and_checked_error", "\tif err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
 		{"only_beside_address_and_checked_error", "\tif req.Strict && err != nil {\n\t\treturn &server.Result[Resp]{}, err\n\t}\n" + last, 304, false},
-		{"only_beside_converted_checked_error", "\tif err != nil {\n\t\treturn nil, toAPIError(err)\n\t}\n" + last, 304, false},
+		{"beside_converted_checked_error", "\tif err != nil {\n\t\treturn nil, toAPIError(err)\n\t}\n" + last, 0, true},
 		{"beside_unchecked_error", match + "\tvar err server.IAPIError\n\treturn server.Result[Resp]{Data: Resp{}}, err", 0, true},
 		{"beside_error_checked_in_either", "\tif err != nil || req.Fresh {\n\t\treturn nil, err\n\t}\n" + last, 0, true},
 		{"beside_error_checked_nil", "\tif err == nil {\n\t\treturn nil, err\n\t}\n" + last, 0, true},

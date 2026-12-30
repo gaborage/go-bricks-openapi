@@ -3356,21 +3356,16 @@ func (c *bindingCollector) servesNothing(ret *ast.ReturnStmt) bool {
 }
 
 // knownError reports whether a return's error cannot be nil: a go-bricks error
-// constructor call, or a variable an enclosing `if err != nil` checked, returned
-// as it is or handed to a call that converts it (return nil, toAPIError(err)).
+// constructor call, or a variable an enclosing `if err != nil` checked. Any
+// other call may return nil, even one handed a checked error.
 func (c *bindingCollector) knownError(ret *ast.ReturnStmt) bool {
-	expr := ast.Unparen(ret.Results[1])
-	candidates := []ast.Expr{expr}
-	if call, ok := expr.(*ast.CallExpr); ok {
-		if c.analyzer.isErrorConstructorCall(call, c.serverAliases, c.shadows) {
-			return true
-		}
-		candidates = call.Args
+	switch e := ast.Unparen(ret.Results[1]).(type) {
+	case *ast.CallExpr:
+		return c.analyzer.isErrorConstructorCall(e, c.serverAliases, c.shadows)
+	case *ast.Ident:
+		return c.checkedNonNil(e.Name, ret)
 	}
-	return slices.ContainsFunc(candidates, func(e ast.Expr) bool {
-		id, ok := ast.Unparen(e).(*ast.Ident)
-		return ok && c.checkedNonNil(id.Name, ret)
-	})
+	return false
 }
 
 // checkedNonNil reports whether ret sits in the body of an if statement that
