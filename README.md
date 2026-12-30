@@ -259,7 +259,7 @@ raises exactly one warning, located at the directive and naming the first
 check it fails: its type does not resolve to a struct in this module, is
 generic or is a Marshaler type; its lines name conflicting types; it has no
 effect on the route (no `ResultWithMeta[T]` result, `WithRawResponse()`, a
-sealed JOSE envelope, a `204` or `304`); or its type declares a framework-managed meta
+sealed JOSE envelope, a `204`, or a `304` as its only success response); or its type declares a framework-managed meta
 key. A recognised directive outside its
 placement (a Detached directive) raises the same kind of warning, once per
 comment group and located at its first recognised directive:

@@ -3304,7 +3304,7 @@ type statusWrite struct {
 
 // statusAt returns the status the binding holds at pos, or 0 when it is
 // ambiguous or not bound yet. Its writes are statements of the body's own list,
-// so each one before pos has run by then.
+// which no goto can skip, so each one before pos has run by then.
 func (b *resultBinding) statusAt(pos token.Pos) int {
 	status := 0
 	for _, w := range b.statuses {
@@ -3339,6 +3339,11 @@ type bindingCollector struct {
 	shadows  shadowIndex
 	bindings map[varDeclKey]*resultBinding
 	accepted map[ast.Node]struct{}
+	// jumps marks a body with a goto, which can skip an assignment.
+	jumps bool
+	// rewritable are the variables a write at an unknown point can change: their
+	// address is taken, or a closure assigns them.
+	rewritable map[varDeclKey]struct{}
 }
 
 // servesNothing reports whether a return is recognizably an error's: a wrapper
@@ -3361,20 +3366,41 @@ func (c *bindingCollector) servesNothing(ret *ast.ReturnStmt) bool {
 func (c *bindingCollector) knownError(ret *ast.ReturnStmt) bool {
 	switch e := ast.Unparen(ret.Results[1]).(type) {
 	case *ast.CallExpr:
-		return c.analyzer.isErrorConstructorCall(e, c.serverAliases, c.shadows)
+		return c.constructsError(e)
 	case *ast.Ident:
-		return c.checkedNonNil(e.Name, ret)
+		return c.checkedNonNil(e, ret)
 	}
 	return false
 }
 
-// checkedNonNil reports whether ret sits in the body of an if statement that
-// checked name against nil and does not assign name again.
-func (c *bindingCollector) checkedNonNil(name string, ret *ast.ReturnStmt) bool {
+// constructsError reports whether call is a go-bricks error constructor, or a
+// chain of WithDetails calls on one: WithDetails returns its receiver.
+func (c *bindingCollector) constructsError(call *ast.CallExpr) bool {
+	for {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "WithDetails" {
+			return c.analyzer.isErrorConstructorCall(call, c.serverAliases, c.shadows)
+		}
+		if call, ok = ast.Unparen(sel.X).(*ast.CallExpr); !ok {
+			return false
+		}
+	}
+}
+
+// checkedNonNil reports whether ret, which returns the variable id, sits in the
+// body of an if statement that checked that same variable against nil and does
+// not assign its name again. A variable that can be rewritten out of sight is
+// never known to be non-nil.
+func (c *bindingCollector) checkedNonNil(id *ast.Ident, ret *ast.ReturnStmt) bool {
+	key := c.declAt(id, id.Pos())
+	if _, ok := c.rewritable[key]; ok {
+		return false
+	}
 	found := false
 	ast.Inspect(c.body, func(n ast.Node) bool {
 		stmt, ok := n.(*ast.IfStmt)
-		if ok && withinAny([]ast.Node{stmt.Body}, ret) && requiresNonNil(stmt.Cond, name) && !assignsName(stmt.Body, name) {
+		if ok && withinAny([]ast.Node{stmt.Body}, ret) && c.declAt(id, stmt.Cond.Pos()) == key &&
+			requiresNonNil(stmt.Cond, id.Name) && !assignsName(stmt.Body, id.Name) {
 			found = true
 		}
 		return !found
@@ -3512,6 +3538,7 @@ func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAlia
 		shadows:       newShadowIndex(funcDecl),
 		bindings:      make(map[varDeclKey]*resultBinding),
 		accepted:      make(map[ast.Node]struct{}),
+		rewritable:    make(map[varDeclKey]struct{}),
 	}
 }
 
@@ -3532,7 +3559,14 @@ func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAlia
 // Pass 1 skips nested closures for the same reason extractSuccessStatus does:
 // their locals are not the handler's. Pass 2 reads them, since a closure can
 // write a variable it captures; a variable it declares is another one.
+//
+// With a goto in the body, pass 1 reads declarations only: a jump can skip any
+// other assignment, so pass 2 invalidates the variables those target.
 func (c *bindingCollector) collect() {
+	c.walk(func(n ast.Node) {
+		branch, ok := n.(*ast.BranchStmt)
+		c.jumps = c.jumps || (ok && branch.Tok == token.GOTO)
+	})
 	c.walk(func(n ast.Node) {
 		if stmt, ok := n.(ast.Stmt); ok && slices.Contains(c.body.List, stmt) {
 			c.recordTopLevel(stmt)
@@ -3541,6 +3575,7 @@ func (c *bindingCollector) collect() {
 	walkScoped(c.body, c.outer, func(n ast.Node, scopes constScopes) {
 		c.scopes = scopes
 		c.markAmbiguous(n)
+		c.markRewritable(n)
 	})
 }
 
@@ -3581,7 +3616,7 @@ func (c *bindingCollector) recordAssign(stmt *ast.AssignStmt) {
 	if len(stmt.Lhs) != 1 || len(stmt.Rhs) != 1 {
 		return
 	}
-	if stmt.Tok != token.DEFINE && stmt.Tok != token.ASSIGN {
+	if stmt.Tok != token.DEFINE && (stmt.Tok != token.ASSIGN || c.jumps) {
 		return
 	}
 	switch lhs := stmt.Lhs[0].(type) {
@@ -3665,6 +3700,22 @@ func (c *bindingCollector) markAmbiguous(n ast.Node) {
 		if binding, ok := c.bindings[c.declAt(id, n.End())]; ok {
 			binding.ambiguous = true
 		}
+	}
+}
+
+// markRewritable records the variable whose address n takes, and those n assigns
+// inside a closure.
+func (c *bindingCollector) markRewritable(n ast.Node) {
+	if e, ok := n.(*ast.UnaryExpr); ok && e.Op == token.AND {
+		if id := addressedIdent(e.X); id != nil {
+			c.rewritable[c.declAt(id, id.Pos())] = struct{}{}
+		}
+	}
+	if !withinAny(c.closures, n) {
+		return
+	}
+	for _, id := range assignmentTargets(n) {
+		c.rewritable[c.declAt(id, n.End())] = struct{}{}
 	}
 }
 
