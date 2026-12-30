@@ -1,0 +1,71 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "ignorePaths": ["**/testdata/**"],
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "Update the indirect Go requirements, which Renovate disables by default, as one PR a week. Typed chore because Renovate types only direct requirements as fix, so this PR cuts no release of its own.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "enabled": true,
+      "groupName": "indirect go dependencies",
+      "schedule": ["* * * * 2"]
+    },
+    {
+      "description": "Never propose a major for an indirect requirement: the dependency that imports the package picks its import path, so go mod tidy would drop the new major. A separate rule because an update type is known only after the lookup, and the rule above has to enable the dependency before it.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Type testify as chore: only tests import it, so a fix would cut a release that changes nothing in the shipped binary.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/stretchr/testify"],
+      "semanticCommitType": "chore"
+    },
+    {
+      "description": "Never propose a major for a pinned Go tool: a new major changes the module path, which the custom managers below don't rewrite, so the pin would name a version that Go refuses.",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["go"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Leave golangci-lint's version in ci.yml to the custom manager below. Renovate also reads the action's version input by itself, under another name, and would move ci.yml without the Makefile. Updates of golangci-lint-action itself stay on.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["golangci/golangci-lint"],
+      "enabled": false
+    },
+    {
+      "description": "kin-openapi builds and validates every generated spec, so its updates can change the product.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/getkin/kin-openapi"],
+      "prBodyNotes": [
+        "**Before merging:** a golden file that changes is a changed product, so explain each one instead of regenerating it. Check that kin-openapi's default string-format checks still match `coerceStringExample`, and update the kin-openapi version named in `CLAUDE.md`. If `go mod tidy` raised the `go` directive in `go.mod`, `minGoVersion` in `internal/commands/doctor.go` has to follow, which is a change to `doctor`'s behavior."
+      ]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Bump the tool versions pinned in the Makefile. The inline '# renovate:' annotation above each pin supplies the datasource and depName.",
+      "managerFilePatterns": ["/^Makefile$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+_VERSION := (?<currentValue>\\S+)"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Bump the workflow copies of the golangci-lint and gosec pins. They carry the same depName as the Makefile pins, so both copies move in one PR and stay in lockstep.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+(?:version: |run: go install \\S+@)(?<currentValue>\\S+)"
+      ]
+    }
+  ]
+}
