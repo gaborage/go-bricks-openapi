@@ -485,6 +485,7 @@ func TestExtractSuccessStatusNoBody(t *testing.T) {
 func TestExtractSuccessStatusNotModified(t *testing.T) {
 	const last = "\treturn server.NewResult(http.StatusNotModified, Resp{}), nil"
 	const match = "\tif req.Match {\n\t\treturn server.NewResult(http.StatusNotModified, Resp{}), nil\n\t}\n"
+	const check = "\terr := m.check(req)\n"
 	tests := []struct {
 		name        string
 		body        string
@@ -495,26 +496,29 @@ func TestExtractSuccessStatusNotModified(t *testing.T) {
 		{"only_literal", "\treturn server.Result[Resp]{Status: 304}, nil", 304, false},
 		{"only_bound", "\tres := server.Result[Resp]{}\n\tres.Status = http.StatusNotModified\n\treturn res, nil", 304, false},
 		{"only_beside_error_literal", match + "\treturn server.Result[Resp]{}, server.NewNotFoundError(\"item\")", 304, false},
-		{"only_beside_nil_and_checked_error", "\tif err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
-		{"only_beside_address_and_checked_error", "\tif req.Strict && err != nil {\n\t\treturn &server.Result[Resp]{}, err\n\t}\n" + last, 304, false},
-		{"beside_converted_checked_error", "\tif err != nil {\n\t\treturn nil, toAPIError(err)\n\t}\n" + last, 0, true},
+		{"only_beside_nil_and_checked_error", check + "\tif err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
+		{"only_beside_address_and_checked_error", check + "\tif req.Strict && err != nil {\n\t\treturn &server.Result[Resp]{}, err\n\t}\n" + last, 304, false},
+		{"beside_converted_checked_error", check + "\tif err != nil {\n\t\treturn nil, toAPIError(err)\n\t}\n" + last, 0, true},
 		{"beside_unchecked_error", match + "\tvar err server.IAPIError\n\treturn server.Result[Resp]{Data: Resp{}}, err", 0, true},
-		{"beside_error_checked_in_either", "\tif err != nil || req.Fresh {\n\t\treturn nil, err\n\t}\n" + last, 0, true},
-		{"beside_error_checked_nil", "\tif err == nil {\n\t\treturn nil, err\n\t}\n" + last, 0, true},
-		{"beside_error_reassigned_after_check", "\tif err != nil {\n\t\terr = m.retry()\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_error_checked_in_either", check + "\tif err != nil || req.Fresh {\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_error_checked_nil", check + "\tif err == nil {\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_error_reassigned_after_check", check + "\tif err != nil {\n\t\terr = m.retry()\n\t\treturn nil, err\n\t}\n" + last, 0, true},
 		{"only_beside_bound_result_with_an_error", "\tres := server.Result[Resp]{}\n\tif req.Fail {\n\t\treturn res, server.NewNotFoundError(\"item\")\n\t}\n\tres.Status = 304\n\treturn res, nil", 304, false},
-		{"only_beside_constructor_with_a_checked_error", "\tif err != nil {\n\t\treturn server.Created(Resp{}), err\n\t}\n" + last, 304, false},
+		{"only_beside_constructor_with_a_checked_error", check + "\tif err != nil {\n\t\treturn server.Created(Resp{}), err\n\t}\n" + last, 304, false},
 		{"beside_bound_result_with_an_unchecked_error", "\tres := server.Result[Resp]{}\n\tif req.Fail {\n\t\treturn res, m.check(req)\n\t}\n\tres.Status = 304\n\treturn res, nil", 200, true},
 		{"created_before_bound_result_with_an_error", "\tif req.Ok {\n\t\treturn server.Created(Resp{}), nil\n\t}\n\tres := server.Result[Resp]{}\n\treturn res, server.NewNotFoundError(\"item\")", 201, false},
 		{"only_beside_error_with_details", match + "\treturn server.Result[Resp]{}, server.NewNotFoundError(\"item\").WithDetails(\"id\", 1).WithDetails(\"kind\", 2)", 304, false},
 		{"only_beside_error_checked_in_its_own_if", "\tif err := m.check(req); err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
-		{"only_beside_error_checked_past_a_closure_with_its_own", "\trun(func() {\n\t\terr := m.check(req)\n\t\tlog(err)\n\t})\n\tif err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
+		{"only_beside_error_checked_past_a_closure_with_its_own", check + "\trun(func() {\n\t\terr := m.check(req)\n\t\tlog(err)\n\t})\n\tif err != nil {\n\t\treturn nil, err\n\t}\n" + last, 304, false},
 		{"beside_unknown_call_with_details", match + "\treturn nil, m.fail().WithDetails(\"id\", 1)", 0, true},
 		{"beside_unknown_value_with_details", match + "\treturn nil, failure.WithDetails(\"id\", 1)", 0, true},
-		{"beside_range_variable_named_like_checked_error", "\tif err != nil {\n\t\tfor _, err := range errs {\n\t\t\treturn nil, err\n\t\t}\n\t}\n" + last, 0, true},
-		{"beside_error_cleared_through_its_address", "\tif err != nil {\n\t\tclearError(&err)\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_range_variable_named_like_checked_error", check + "\tif err != nil {\n\t\tfor _, err := range errs {\n\t\t\treturn nil, err\n\t\t}\n\t}\n" + last, 0, true},
+		{"beside_error_cleared_through_its_address", check + "\tif err != nil {\n\t\tclearError(&err)\n\t\treturn nil, err\n\t}\n" + last, 0, true},
 		{"beside_error_cleared_through_an_earlier_pointer", "\tvar err server.IAPIError = m.check(req)\n\tp := &err\n\tif err != nil {\n\t\t*p = nil\n\t\treturn nil, err\n\t}\n" + last, 0, true},
 		{"beside_error_cleared_by_a_closure", "\tvar err server.IAPIError = m.check(req)\n\treset := func() { err = nil }\n\tif err != nil {\n\t\treset()\n\t\treturn nil, err\n\t}\n" + last, 0, true},
+		{"beside_checked_package_variable", "\tif lastError != nil {\n\t\tclearLastError()\n\t\treturn nil, lastError\n\t}\n" + last, 0, true},
+		{"beside_error_compared_with_a_shadowed_nil", "\tvar err server.IAPIError\n\tif nil := server.NewNotFoundError(\"sentinel\"); err != nil {\n\t\treturn server.Result[Resp]{}, err\n\t}\n" + last, 0, true},
+		{"only_beside_checked_error_before_a_shadowed_nil", check + "\tif err != nil {\n\t\tnil := server.Result[Resp]{}\n\t\treturn nil, err\n\t}\n" + last, 304, false},
 		{"status_write_a_goto_can_skip", "\tres := server.NewResult(200, Resp{})\n\tif req.Skip {\n\t\tgoto done\n\t}\n\tres.Status = 304\ndone:\n\treturn res, nil", 0, false},
 		{"goto_keeps_a_declared_status", "\tres := server.NewResult(201, Resp{})\n\tif req.Skip {\n\t\tgoto done\n\t}\n\tlog(res)\ndone:\n\treturn res, nil", 201, false},
 		{"beside_unchecked_converted_error", match + "\treturn nil, m.validate(req)", 0, true},

@@ -3381,8 +3381,12 @@ func (c *bindingCollector) constructsError(call *ast.CallExpr) bool {
 // checkedNonNil reports whether ret, which returns the variable id, sits in the
 // body of an if statement that checked that same variable against nil and does
 // not assign its name again. A variable that can be rewritten out of sight is
-// never known to be non-nil.
+// never known to be non-nil: one in rewritable, or a package-level one, which
+// any function called in between may assign.
 func (c *bindingCollector) checkedNonNil(id *ast.Ident, ret *ast.ReturnStmt) bool {
+	if _, local := c.scopes.resolve(id.Name, id.Pos()); !local {
+		return false
+	}
 	key := c.declAt(id, id.Pos())
 	if _, ok := c.rewritable[key]; ok {
 		return false
@@ -3391,12 +3395,19 @@ func (c *bindingCollector) checkedNonNil(id *ast.Ident, ret *ast.ReturnStmt) boo
 	ast.Inspect(c.body, func(n ast.Node) bool {
 		stmt, ok := n.(*ast.IfStmt)
 		if ok && withinAny([]ast.Node{stmt.Body}, ret) && c.declAt(id, stmt.Cond.Pos()) == key &&
-			requiresNonNil(stmt.Cond, id.Name) && !assignsName(stmt.Body, id.Name) {
+			!c.shadowsNil(stmt.Cond.Pos()) && requiresNonNil(stmt.Cond, id.Name) && !assignsName(stmt.Body, id.Name) {
 			found = true
 		}
 		return !found
 	})
 	return found
+}
+
+// shadowsNil reports whether a declaration in scope at pos hides the
+// predeclared nil, so that a comparison with nil there proves nothing.
+func (c *bindingCollector) shadowsNil(pos token.Pos) bool {
+	_, shadowed := c.scopes.resolve("nil", pos)
+	return shadowed
 }
 
 // requiresNonNil reports whether cond holds only when name is not nil: it is
