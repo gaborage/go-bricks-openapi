@@ -25,10 +25,10 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
           check-latest: true
@@ -110,10 +110,10 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
           check-latest: true
@@ -171,10 +171,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
           check-latest: true
@@ -182,10 +182,10 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@82606bf257cbaff209d206a39f5134f0cfbfd2ee  # v9.2.1
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6  # v10.0.0
         with:
           # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
-          version: v2.14.0
+          version: v2.16.0
           args: --timeout=5m
 
   security:
@@ -195,10 +195,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
           check-latest: true
@@ -207,7 +207,7 @@ jobs:
 
       - name: Install gosec
         # renovate: datasource=go depName=github.com/securego/gosec/v2
-        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
+        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
 
       - name: Run Gosec Security Scanner
         run: |
@@ -231,12 +231,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
           check-latest: true
@@ -246,7 +246,7 @@ jobs:
       # Validates .goreleaser.yaml and that the build matrix compiles, without
       # publishing anything — catches release-config breakage on every PR.
       - name: GoReleaser check + snapshot build
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7
         with:
           version: '~> v2'
           args: build --snapshot --clean
@@ -262,7 +262,7 @@ jobs:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # full history for better SonarCloud relevancy
 
@@ -278,7 +278,7 @@ jobs:
         # configured (forks never see the secret), so CI stays green for
         # external contributors and until SonarCloud is wired up.
         if: ${{ env.SONAR_TOKEN != '' }}
-        uses: SonarSource/sonarqube-scan-action@55e44800a8f495208cce6e4e82f5dedb45fcf0ef  # v7.2.0
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079  # v9.0.0
         with:
           # Block on the server-computed quality gate. Without this the scan
           # exits SUCCESS the instant the report uploads — regardless of whether

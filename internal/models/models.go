@@ -44,8 +44,13 @@ type Route struct {
 	Package string
 	// SuccessStatus is the HTTP status of the success response, derived from the
 	// handler's result constructor (server.Created -> 201, Accepted -> 202,
-	// NewResult(n) -> n). Zero means "use the default" (200).
+	// NewResult(n) -> n). Zero means "use the default" (200); 304 that the
+	// handler serves nothing else.
 	SuccessStatus int
+	// NotModified is true when the handler also serves a 304 beside
+	// SuccessStatus, such as on an ETag match (issue 202). go-bricks writes it
+	// with no body.
+	NotModified bool
 	// RawResponse is true when the route is registered WithRawResponse(): the
 	// handler bypasses the standard data/meta envelope and returns its payload
 	// directly (Strangler-Fig migration).
@@ -146,12 +151,12 @@ type TypeInfo struct {
 	// goes undocumented.
 	JOSE bool
 	// NoContent is true when the response type is server.NoContentResult, or
-	// when the handler's resolved success status is 204 (issue 144) — the route
-	// returns 204 with no body. The NoContentResult marker carries no
-	// Name/Fields; a 204 payload keeps its Name and Shape as written (so doctor
+	// when the handler's resolved success status is 204 (issue 144) or 304
+	// (issue 202) — the route returns that status with no body. The NoContentResult marker carries no
+	// Name/Fields; such a payload keeps its Name and Shape as written (so doctor
 	// still counts it typed) but is neither registered nor resolved. Either
 	// way no component schema is generated and nothing is marked referenced;
-	// the generator emits a bodiless 204 instead of a response with a body.
+	// the generator emits a bodiless response instead of one with a body.
 	NoContent bool
 	// Shape is the decoded type of a response payload — the T of
 	// server.Result[T] / server.ResultWithMeta[T], or of a bare handler return

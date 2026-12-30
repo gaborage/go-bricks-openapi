@@ -6,18 +6,18 @@ VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev
 
 # Pinned scanner versions — identical to CI so the local release gate matches.
 # renovate: datasource=go depName=golang.org/x/vuln
-GOVULNCHECK_VERSION := v1.8.0
+GOVULNCHECK_VERSION := v1.11.0
 # gosec is pinned to an untagged master pseudo-version: every tagged release
 # through v2.29.0 depends on golang.org/x/tools <= v0.49.0, which cannot read
 # Go 1.27 export data and fails typechecking. Swap for the next tagged release.
 # renovate: datasource=go depName=github.com/securego/gosec/v2
-GOSEC_VERSION := v2.29.1-0.20261009120814-7b1b5cebe007
+GOSEC_VERSION := v2.31.0
 
 # Pinned golangci-lint version — must stay in lockstep with ci.yml's
 # golangci-lint-action `version:` key. Bumping one without the other lets the
 # local and CI lint gates silently diverge.
 # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
-GOLANGCI_VERSION := v2.14.0
+GOLANGCI_VERSION := v2.16.0
 
 # Directory the pinned golangci-lint is installed into, resolved once the way
 # `go install` resolves it: GOBIN when set, otherwise the first NON-EMPTY
@@ -39,7 +39,7 @@ GOLANGCI := $(GOBIN_DIR)/golangci-lint
 # Pinned redocly CLI version for the structural-validation gate. Pinned (not
 # @latest) so an upstream release cannot silently change the gate or break CI.
 # renovate: datasource=npm depName=@redocly/cli
-REDOCLY_VERSION := 2.31.5
+REDOCLY_VERSION := 2.99.0
 # Fixture project the spec gate generates from, plus a throwaway output path.
 # nested_schema is the richest fixture (recursive $refs, nested + sliced structs),
 # so redocly validates the hardest case the generator produces.

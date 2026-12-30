@@ -38,8 +38,12 @@ paths:
                 type: string
                 format: jose
         "400":
-          description: Bad Request — malformed request or failed validation
+          description: 'Bad Request — malformed request or failed validation. The application/jose body decrypts to the ErrorResponse schema — see #/components/schemas/ErrorResponse.'
           content:
+            application/jose:
+              schema:
+                type: string
+                format: jose
             application/json:
               schema:
                 $ref: '#/components/schemas/JOSEErrorEnvelope'
@@ -64,7 +68,79 @@ paths:
               schema:
                 $ref: '#/components/schemas/JOSEErrorEnvelope'
         "500":
-          description: Internal Server Error
+          description: 'Internal Server Error. The application/jose body decrypts to the ErrorResponse schema — see #/components/schemas/ErrorResponse.'
+          content:
+            application/jose:
+              schema:
+                type: string
+                format: jose
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JOSEErrorEnvelope'
+  /v1/tokens/search:
+    post:
+      operationId: vtsSearchTokens
+      summary: POST /v1/tokens/search
+      tags:
+        - vts
+      requestBody:
+        required: true
+        description: |
+          JOSE compact serialization (signed-then-encrypted). The wire payload
+          is a base64url-encoded JWE compact form whose plaintext, after
+          decrypt+verify, conforms to the CreateTokenRequest schema —
+          see #/components/schemas/CreateTokenRequest.
+        content:
+          application/jose:
+            schema:
+              type: string
+              format: jose
+      responses:
+        "200":
+          description: |
+            JOSE compact serialization (signed-then-encrypted). The wire payload
+            is a base64url-encoded JWE compact form whose plaintext, after
+            decrypt+verify, is a {data, meta} envelope:
+            data conforms to the CreateTokenResponse schema — see
+            #/components/schemas/CreateTokenResponse;
+            meta holds timestamp, traceId and any keys the handler adds.
+          content:
+            application/jose:
+              schema:
+                type: string
+                format: jose
+        "400":
+          description: 'Bad Request — malformed request or failed validation. The application/jose body decrypts to the ErrorResponse schema — see #/components/schemas/ErrorResponse.'
+          content:
+            application/jose:
+              schema:
+                type: string
+                format: jose
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JOSEErrorEnvelope'
+        "401":
+          description: Unauthorized — JOSE decrypt/verify failure (JOSE_DECRYPT_FAILED, JOSE_SIGNATURE_INVALID, JOSE_KID_UNKNOWN, JOSE_KID_MISSING)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JOSEErrorEnvelope'
+        "413":
+          description: Request Entity Too Large — request body over the server's size limit (BODY_TOO_LARGE) or the JOSE one (JOSE_BODY_TOO_LARGE)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/JOSEErrorEnvelope'
+        "415":
+          description: Unsupported Media Type — plaintext request on a JOSE route (JOSE_PLAINTEXT_REJECTED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JOSEErrorEnvelope'
+        "500":
+          description: 'Internal Server Error. The application/jose body decrypts to the ErrorResponse schema — see #/components/schemas/ErrorResponse.'
           content:
             application/jose:
               schema:
