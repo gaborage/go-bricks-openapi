@@ -207,7 +207,7 @@ jobs:
 
       - name: Install gosec
         # renovate: datasource=go depName=github.com/securego/gosec/v2
-        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
+        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
 
       - name: Run Gosec Security Scanner
         run: |
