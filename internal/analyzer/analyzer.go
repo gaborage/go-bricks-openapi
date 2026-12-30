@@ -3653,6 +3653,7 @@ func (c *bindingCollector) recordStatusWrite(lhs *ast.SelectorExpr, rhs ast.Expr
 // binding of each variable it targets. A target a nested block declares is
 // another variable, with no binding to invalidate.
 func (c *bindingCollector) markAmbiguous(n ast.Node) {
+	c.markAliased(n)
 	if _, ok := c.accepted[n]; ok {
 		return
 	}
@@ -3661,6 +3662,110 @@ func (c *bindingCollector) markAmbiguous(n ast.Node) {
 			binding.ambiguous = true
 		}
 	}
+}
+
+// markAliased invalidates the binding of each variable n gives another name to
+// by reference, directly (`p := &res`) or inside a larger value
+// (`ps := []*T{&res}`, `p := wrap(&res)`). A write through the alias changes the
+// result and is not tracked.
+func (c *bindingCollector) markAliased(n ast.Node) {
+	for _, value := range assignedValues(n) {
+		ast.Inspect(value, c.markReferences)
+	}
+}
+
+// markReferences invalidates the binding whose address (`&res`, `&res.Status`)
+// or whose pointer value (`res`, once bound to an address) the expression n
+// yields. It reports whether n's operands can hold a reference too: reading
+// through a pointer or comparing it copies none. A literal's key counts as a
+// value, since syntax alone cannot tell a named map type's key from a struct's
+// field; a field named like the variable then costs only the inferred status.
+func (c *bindingCollector) markReferences(n ast.Node) bool {
+	switch e := n.(type) {
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			c.markIfBound(addressedIdent(e.X), false)
+		}
+	case *ast.Ident:
+		c.markIfBound(e, true)
+	case *ast.SelectorExpr:
+		// res.Data reads a field, but wrap(&res).Data holds a call to look into.
+		_, isIdent := ast.Unparen(e.X).(*ast.Ident)
+		if !isIdent {
+			ast.Inspect(e.X, c.markReferences)
+		}
+		return false
+	case *ast.StarExpr, *ast.BinaryExpr, *ast.FuncLit:
+		return false
+	}
+	return true
+}
+
+// markIfBound invalidates the binding id names, if it has one; with pointerOnly,
+// only a binding to an address.
+func (c *bindingCollector) markIfBound(id *ast.Ident, pointerOnly bool) {
+	if id == nil {
+		return
+	}
+	if binding, ok := c.bindings[c.declAt(id, id.Pos())]; ok && (binding.pointer || !pointerOnly) {
+		binding.ambiguous = true
+	}
+}
+
+// addressedIdent returns the variable whose status a pointer to x can write: x
+// itself, or the variable whose Status field x is. It is nil for anything else.
+func addressedIdent(x ast.Expr) *ast.Ident {
+	x = ast.Unparen(x)
+	if sel, ok := x.(*ast.SelectorExpr); ok && sel.Sel.Name == resultStatusFieldName {
+		x = ast.Unparen(sel.X)
+	}
+	id, _ := x.(*ast.Ident)
+	return id
+}
+
+// assignedValues returns the expressions whose values a node gives to variables
+// or sends to a channel, from which a variable may receive them.
+// A value given only to the blank identifier is not one.
+func assignedValues(n ast.Node) []ast.Expr {
+	switch s := n.(type) {
+	case *ast.AssignStmt:
+		return namedValues(s.Lhs, s.Rhs)
+	case *ast.ValueSpec:
+		lhs := make([]ast.Expr, len(s.Names))
+		for i, name := range s.Names {
+			lhs[i] = name
+		}
+		return namedValues(lhs, s.Values)
+	case *ast.SendStmt:
+		return []ast.Expr{s.Value}
+	case *ast.RangeStmt:
+		// Ranging over a map or a channel gives its references to the key.
+		if s.Key != nil {
+			return []ast.Expr{s.X}
+		}
+	}
+	return nil
+}
+
+// namedValues returns the values of an assignment that reach a target other than
+// the blank identifier. One call assigned to several targets may reach any.
+func namedValues(lhs, rhs []ast.Expr) []ast.Expr {
+	if len(lhs) != len(rhs) {
+		return rhs
+	}
+	var values []ast.Expr
+	for i, target := range lhs {
+		if !isBlank(target) {
+			values = append(values, rhs[i])
+		}
+	}
+	return values
+}
+
+// isBlank reports whether x is the blank identifier.
+func isBlank(x ast.Expr) bool {
+	id, ok := x.(*ast.Ident)
+	return ok && id.Name == "_"
 }
 
 // assignmentTargets returns the identifiers a node assigns to, counting
