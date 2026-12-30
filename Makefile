@@ -11,7 +11,7 @@ GOVULNCHECK_VERSION := v1.8.0
 # through v2.29.0 depends on golang.org/x/tools <= v0.49.0, which cannot read
 # Go 1.27 export data and fails typechecking. Swap for the next tagged release.
 # renovate: datasource=go depName=github.com/securego/gosec/v2
-GOSEC_VERSION := v2.29.1-0.20261009120814-7b1b5cebe007
+GOSEC_VERSION := v2.31.0
 
 # Pinned golangci-lint version — must stay in lockstep with ci.yml's
 # golangci-lint-action `version:` key. Bumping one without the other lets the
