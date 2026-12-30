@@ -1204,7 +1204,7 @@ func (w *routeWalker) routeFromCall(call *ast.CallExpr, view bindingView) *model
 		handlerName, handler := w.a.extractHandlerInfo(call.Args[shape.handlerIdx()], w.astFile, w.filePath, w.structName)
 		route.HandlerName = handlerName
 		route.Request, route.Response = handler.request, handler.response
-		route.SuccessStatus = handler.successStatus
+		route.SuccessStatus, route.NotModified = handler.successStatus, handler.notModified
 		// Inferred error statuses land first; applyRouteDirectives unions the
 		// declared ones on top.
 		route.ErrorStatuses = handler.errorStatuses
@@ -1787,6 +1787,7 @@ type handlerAnalysis struct {
 	responseType  string // the payload type as written, for payload warnings
 	responseInst  string
 	successStatus int
+	notModified   bool // a 304 is served beside successStatus
 	errorStatuses []int
 	// wrapper is the result wrapper the handler's first result is.
 	wrapper models.ResultWrapper
@@ -3207,11 +3208,11 @@ func (a *ProjectAnalyzer) findHandlerInFile(
 			requestExpr:   requestExpr,
 			response:      response,
 			responseType:  responseType,
-			successStatus: a.extractSuccessStatus(funcDecl, serverAliases),
 			errorStatuses: a.inferErrorStatuses(funcDecl, serverAliases),
 			wrapper:       a.resultWrapperKind(funcDecl.Type.Results, serverAliases),
 			headers:       a.extractResponseHeaders(funcDecl, serverAliases),
 		}
+		h.successStatus, h.notModified = a.extractSuccessStatus(funcDecl, serverAliases)
 		// Defensive, like warnGenericPayload's check: today a payload holding an
 		// Instantiation never resolves to a TypeInfo.
 		if response == nil {
@@ -3248,21 +3249,49 @@ func (a *ProjectAnalyzer) findHandlerInFile(
 // resolves the first named result through the same bindings. A pointer
 // handler's `return &res, nil` and `return &server.Result[T]{...}, nil` resolve
 // as their value forms do (statusFromAddressOf).
-func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) int {
+//
+// A 304 is conditional in practice (an ETag match), so it does not take part in
+// last-wins: it is reported as notModified beside the status of the other
+// returns. It is the status itself only when the handler serves nothing else,
+// that is when every other return is an error's (servesNothing).
+func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) (status int, notModified bool) {
 	if funcDecl.Body == nil {
-		return 0
+		return 0, false
 	}
 	c := a.newBindingCollector(funcDecl, serverAliases)
 	c.collect()
-	status := 0
+	servesUnknown := false
 	c.walk(func(n ast.Node) {
-		if ret, ok := n.(*ast.ReturnStmt); ok {
-			if s := c.statusFromReturn(ret); s != 0 {
-				status = s // last-wins: keep scanning, terminal return is authoritative
-			}
+		ret, ok := n.(*ast.ReturnStmt)
+		if !ok {
+			return
+		}
+		switch s := c.statusFromReturn(ret); {
+		case s == http.StatusNotModified:
+			notModified = true
+		case s != 0:
+			status = s // last-wins: keep scanning, terminal return is authoritative
+		case !servesNothing(ret):
+			servesUnknown = true
 		}
 	})
-	return status
+	if notModified && status == 0 && !servesUnknown {
+		return http.StatusNotModified, false
+	}
+	return status, notModified
+}
+
+// servesNothing reports whether a return is recognizably an error's: a wrapper
+// literal, its address taken or not, or nil as the result, and an error that is
+// not the nil identifier. go-bricks drops the result whenever the error is
+// non-nil. A variable or a call (return res, err) may still be served.
+func servesNothing(ret *ast.ReturnStmt) bool {
+	if len(ret.Results) != 2 || returnsNilError(ret) {
+		return false
+	}
+	result := stripAddressOf(ret.Results[0])
+	_, literal := result.(*ast.CompositeLit)
+	return literal || isNilIdent(result)
 }
 
 // resultBinding records what a local identifier was bound to inside a handler
@@ -3759,14 +3788,14 @@ func (a *ProjectAnalyzer) populateHandler(h *handlerAnalysis, astFile *ast.File,
 }
 
 // markBodiless marks the response of a handler whose resolved success status
-// is 204 NoContent and reports true. go-bricks writes a 204 with no body
+// is 204 or 304 and reports true. go-bricks writes either with no body
 // whatever the payload (its envelope, raw and JOSE writers all short-circuit),
 // so the route is documented like server.NoContent(). The payload's Name and
 // Shape are kept, so doctor still counts a named or builtin payload as typed;
 // a payload that resolved to no TypeInfo (a generic instantiation) gets a bare
 // NoContent marker.
 func markBodiless(h *handlerAnalysis) bool {
-	if h.successStatus != http.StatusNoContent {
+	if h.successStatus != http.StatusNoContent && h.successStatus != http.StatusNotModified {
 		return false
 	}
 	if h.response == nil {

@@ -3,6 +3,7 @@ package analyzer
 import (
 	"go/ast"
 	"go/token"
+	"net/http"
 	"slices"
 	"strconv"
 )
@@ -98,20 +99,21 @@ func successStatusFromArg(arg ast.Expr, shadows shadowIndex) int {
 	return successStatus(statusFromArg(arg, shadows))
 }
 
-// successStatus keeps the success path to the 2xx range. A handler returning a
+// successStatus keeps the success path to the 2xx range and 304, which go-bricks
+// serves with no body (issue 202). A handler returning a
 // 4xx/5xx as a non-error Result is a misuse the generator does not try to model
 // as a success response: stamping it would replace the operation's baseline 400
 // (or an inferred error response of that code) with a success entry. Outside
 // the range the caller falls back to its 200 default.
 func successStatus(code int) int {
-	if code < successStatusMin || code > successStatusMax {
+	if code != http.StatusNotModified && (code < successStatusMin || code > successStatusMax) {
 		return 0
 	}
 	return code
 }
 
 // successStatusMin/successStatusMax bound the status codes the success path
-// accepts — the HTTP success range.
+// accepts beside 304 — the HTTP success range.
 const (
 	successStatusMin = 200
 	successStatusMax = 299
@@ -217,13 +219,13 @@ func statusFromArg(arg ast.Expr, shadows shadowIndex) int {
 	return 0
 }
 
-// httpStatusConstants maps the net/http 2xx, 4xx and 5xx status-constant names
-// to their codes. The success range serves the result constructors; the error
+// httpStatusConstants maps the net/http 2xx, 304, 4xx and 5xx status-constant
+// names to their codes. The success range serves the result constructors; the error
 // ranges serve NewBaseAPIError's status argument. Resolving a name here does
 // NOT make it usable on either path — the success path keeps itself to 2xx
-// (successStatus) and the inference path to 4xx/5xx (errorStatusFromCall). 1xx
-// and 3xx are absent: no go-bricks constructor produces one, and a handler
-// naming one is not a shape this analyzer models.
+// and 304 (successStatus) and the inference path to 4xx/5xx
+// (errorStatusFromCall). 1xx and the other 3xx are absent: a handler naming one
+// is not a shape this analyzer models.
 var httpStatusConstants = map[string]int{
 	"StatusOK":                   200,
 	"StatusCreated":              201,
@@ -235,6 +237,8 @@ var httpStatusConstants = map[string]int{
 	"StatusMultiStatus":          207,
 	"StatusAlreadyReported":      208,
 	"StatusIMUsed":               226,
+
+	"StatusNotModified": 304,
 
 	"StatusBadRequest":                   400,
 	"StatusUnauthorized":                 401,

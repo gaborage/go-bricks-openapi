@@ -765,7 +765,7 @@ func jsonMediaRef(name string) map[string]*OpenAPIMediaType {
 // implies (server.Created -> 201, Accepted -> 202, NewResult(n) -> n,
 // NoContentResult -> 204), defaulting to 200. The body shape depends on the
 // route flavour:
-//   - NoContent       -> no body (204).
+//   - NoContent       -> no body (204, or 304 when nothing else is served).
 //   - JOSE response    -> a single application/jose string token; the Response
 //     description names the plaintext component the decrypted payload conforms to.
 //   - RawResponse      -> the bare payload schema ($ref to the response component),
@@ -800,7 +800,7 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 	success := &OpenAPIResponse{Description: g.successDescription(route, successCode, noContent)}
 	switch {
 	case noContent:
-		// 204: no response body.
+		// 204 or 304: no response body.
 	case joseResponse:
 		// Description on the Response Object names the plaintext schema; the Media
 		// Type schema describes the wire shape (a string token).
@@ -843,6 +843,11 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 		responses["500"].Content[mediaJOSE] = &OpenAPIMediaType{Schema: joseTokenSchema()}
 	}
 	addDeclaredErrorResponses(responses, route, errorSchema)
+	if route.NotModified {
+		// go-bricks copies the result's headers onto a 304 too, and an ETag
+		// belongs on both answers.
+		responses[statusNotModified] = &OpenAPIResponse{Description: descNotModified, Headers: responseHeaders(route.ResponseHeaders)}
+	}
 	// Assign the success entry LAST so a success status that overlaps an error code
 	// (e.g. a handler that returns NewResult(400, ...) as a non-error Result) keeps
 	// the documented success response rather than being clobbered by the 400 entry.
@@ -933,7 +938,7 @@ func (g *OpenAPIGenerator) documentsBody(route *models.Route) bool {
 // responseHeaders documents each header name as a string-typed Header Object
 // with no description, example or required, or returns nil for none so the
 // response carries no headers key. go-bricks copies Result.Headers onto every
-// success flavor, a bodiless 204 included, and never onto an error response.
+// success flavor, a bodiless 204 or 304 included, and never onto an error response.
 func responseHeaders(names []string) map[string]*OpenAPIHeader {
 	if len(names) == 0 {
 		return nil
@@ -974,11 +979,18 @@ func errorStatusDescription(code int) string {
 	return "HTTP " + strconv.Itoa(code)
 }
 
-// successStatusCode resolves the success response code as a string key. A 204
-// (NoContent) wins outright; otherwise the constructor-derived SuccessStatus is
-// used when set, defaulting to 200.
+// The response a 304 documents, alone or beside the success response.
+const (
+	statusNotModified = "304"
+	descNotModified   = "Not Modified"
+)
+
+// successStatusCode resolves the success response code as a string key. A
+// bodiless response (NoContent) is a 204, or a 304 when that is the status;
+// otherwise the constructor-derived SuccessStatus is used when set, defaulting
+// to 200.
 func successStatusCode(route *models.Route, noContent bool) string {
-	if noContent {
+	if noContent && route.SuccessStatus != http.StatusNotModified {
 		return "204"
 	}
 	if route.SuccessStatus != 0 {
@@ -991,6 +1003,8 @@ func successStatusCode(route *models.Route, noContent bool) string {
 // preferring a status-specific phrase over the method-derived default.
 func (g *OpenAPIGenerator) successDescription(route *models.Route, code string, noContent bool) string {
 	switch {
+	case code == statusNotModified:
+		return descNotModified
 	case noContent:
 		return "No Content"
 	case code == "201":

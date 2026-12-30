@@ -35,7 +35,8 @@ func statusForSource(t *testing.T, src string, aliases map[string]struct{}) int 
 	require.NoError(t, err)
 	for _, decl := range file.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok {
-			return New(t.TempDir()).extractSuccessStatus(fn, aliases)
+			status, _ := New(t.TempDir()).extractSuccessStatus(fn, aliases)
+			return status
 		}
 	}
 	require.Fail(t, "source declares no function")
@@ -434,8 +435,46 @@ func TestExtractSuccessStatusNoBody(t *testing.T) {
 	assert.Equal(t, 0, statusForSource(t, src, nil))
 }
 
+// TestExtractSuccessStatusNotModified pins how a 304 is reported (issue 202):
+// beside the status of the other returns in either order, and as the status
+// itself only when every other return is recognizably an error's.
+func TestExtractSuccessStatusNotModified(t *testing.T) {
+	const match = "\tif req.Match {\n\t\treturn server.NewResult(http.StatusNotModified, Resp{}), nil\n\t}\n"
+	tests := []struct {
+		name        string
+		body        string
+		want        int
+		notModified bool
+	}{
+		{"only", "\treturn server.NewResult(http.StatusNotModified, Resp{}), nil", 304, false},
+		{"only_literal", "\treturn server.Result[Resp]{Status: 304}, nil", 304, false},
+		{"only_bound", "\tres := server.Result[Resp]{}\n\tres.Status = http.StatusNotModified\n\treturn res, nil", 304, false},
+		{"only_beside_error_literal", match + "\treturn server.Result[Resp]{}, server.NewNotFoundError(\"item\")", 304, false},
+		{"only_beside_nil_and_error", match + "\treturn nil, err", 304, false},
+		{"only_beside_address_and_error", match + "\treturn &server.Result[Resp]{}, err", 304, false},
+		{"before_ok", match + "\treturn server.NewResult(http.StatusOK, Resp{}), nil", 200, true},
+		{"before_created", match + "\treturn server.Created(Resp{}), nil", 201, true},
+		{"after_ok", "\tif req.Fresh {\n\t\treturn server.NewResult(200, Resp{}), nil\n\t}\n\treturn server.NewResult(304, Resp{}), nil", 200, true},
+		{"beside_unknown_call", match + "\treturn m.build(req), nil", 0, true},
+		{"beside_unknown_variable", match + "\tres, err := m.build(req)\n\treturn res, err", 0, true},
+		{"beside_naked_return", match + "\treturn", 0, true},
+		{"none", "\treturn server.Created(Resp{}), nil", 201, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), "handler.go", handlerPreamble+tt.body+"\n}\n", 0)
+			require.NoError(t, err)
+			fn, ok := file.Decls[len(file.Decls)-1].(*ast.FuncDecl)
+			require.True(t, ok)
+			status, notModified := New(t.TempDir()).extractSuccessStatus(fn, nil)
+			assert.Equal(t, tt.want, status)
+			assert.Equal(t, tt.notModified, notModified)
+		})
+	}
+}
+
 // TestExtractSuccessStatusRejectsNonSuccessCodes pins the success path to the
-// 2xx range: a handler returning a 4xx/5xx as a non-error Result is a misuse
+// 2xx range and 304: a handler returning a 4xx/5xx as a non-error Result is a misuse
 // this analyzer does not model as a success response. Stamping it would replace
 // the operation's baseline 400 (or an inferred error response of that code)
 // with a success entry, since the generator assigns the success entry last.

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/gaborage/go-bricks-openapi/internal/models"
 )
@@ -25,6 +26,28 @@ func TestReferencedSchemaNamesSkipsBodilessResponse(t *testing.T) {
 	got := referencedSchemaNames(routes, types)
 	assert.Equal(t, map[string]bool{"Body": true}, got)
 	assert.NotContains(t, gen.generateSchemasFromTypes(types, got), "Params")
+}
+
+// TestBuildResponsesNotModified pins issue 202: a 304 has no body and carries
+// the handler's headers, beside the success response or in its place.
+func TestBuildResponsesNotModified(t *testing.T) {
+	headers := []string{"Etag"}
+	beside := New("", "", "").buildResponses(&models.Route{
+		Method: "GET", SuccessStatus: 200, NotModified: true, ResponseHeaders: headers, Response: &models.TypeInfo{Name: "Item"},
+	})
+	require.Contains(t, beside, "200")
+	assert.NotEmpty(t, beside["200"].Content)
+	only := New("", "", "").buildResponses(&models.Route{
+		Method: "GET", SuccessStatus: 304, ResponseHeaders: headers, Response: &models.TypeInfo{Name: "Item", NoContent: true},
+	})
+	assert.NotContains(t, only, "200")
+	assert.NotContains(t, only, "204")
+	for _, responses := range []map[string]*OpenAPIResponse{beside, only} {
+		require.Contains(t, responses, "304")
+		assert.Equal(t, "Not Modified", responses["304"].Description)
+		assert.Empty(t, responses["304"].Content)
+		assert.Contains(t, responses["304"].Headers, "Etag")
+	}
 }
 
 // TestRouteTypeRegistrySkipsBodilessResponse pins that the route-derived
