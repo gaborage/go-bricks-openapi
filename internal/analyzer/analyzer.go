@@ -3565,28 +3565,68 @@ func (c *bindingCollector) markAmbiguous(n ast.Node) {
 }
 
 // markAliased invalidates the binding of each variable n gives another name to
-// by reference: its address (`p := &res`), or a pointer binding's value
-// (`p := res`). A write through the alias changes the result and is not tracked.
+// by reference, directly (`p := &res`) or inside a larger value
+// (`ps := []*T{&res}`, `p := wrap(&res)`). A write through the alias changes the
+// result and is not tracked.
 func (c *bindingCollector) markAliased(n ast.Node) {
 	for _, value := range assignedValues(n) {
-		value = ast.Unparen(value)
-		addr, isAddr := value.(*ast.UnaryExpr)
-		isAddr = isAddr && addr.Op == token.AND
-		if isAddr {
-			value = ast.Unparen(addr.X)
-		}
-		id, ok := value.(*ast.Ident)
-		if !ok {
-			continue
-		}
-		if binding, ok := c.bindings[c.declAt(id, id.Pos())]; ok && (isAddr || binding.pointer) {
-			binding.ambiguous = true
-		}
+		ast.Inspect(value, c.markReferences)
 	}
 }
 
-// assignedValues returns the expressions a node assigns to a variable, one per
-// left-hand side; a value assigned to the blank identifier is not one.
+// markReferences invalidates the binding whose address (`&res`, `&res.Status`)
+// or whose pointer value (`res`, once bound to an address) the expression n
+// yields. It reports whether n's operands can hold a reference too: reading
+// through a pointer or comparing it copies none.
+func (c *bindingCollector) markReferences(n ast.Node) bool {
+	switch e := n.(type) {
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			c.markIfBound(addressedIdent(e.X), false)
+		}
+	case *ast.Ident:
+		c.markIfBound(e, true)
+	case *ast.KeyValueExpr:
+		// The key may be a field name, which names no variable.
+		ast.Inspect(e.Value, c.markReferences)
+		return false
+	case *ast.SelectorExpr:
+		// res.Data reads a field, but wrap(&res).Data holds a call to look into.
+		_, isIdent := ast.Unparen(e.X).(*ast.Ident)
+		if !isIdent {
+			ast.Inspect(e.X, c.markReferences)
+		}
+		return false
+	case *ast.StarExpr, *ast.BinaryExpr, *ast.FuncLit:
+		return false
+	}
+	return true
+}
+
+// markIfBound invalidates the binding id names, if it has one; with pointerOnly,
+// only a binding to an address.
+func (c *bindingCollector) markIfBound(id *ast.Ident, pointerOnly bool) {
+	if id == nil {
+		return
+	}
+	if binding, ok := c.bindings[c.declAt(id, id.Pos())]; ok && (binding.pointer || !pointerOnly) {
+		binding.ambiguous = true
+	}
+}
+
+// addressedIdent returns the variable whose status a pointer to x can write: x
+// itself, or the variable whose Status field x is. It is nil for anything else.
+func addressedIdent(x ast.Expr) *ast.Ident {
+	x = ast.Unparen(x)
+	if sel, ok := x.(*ast.SelectorExpr); ok && sel.Sel.Name == resultStatusFieldName {
+		x = ast.Unparen(sel.X)
+	}
+	id, _ := x.(*ast.Ident)
+	return id
+}
+
+// assignedValues returns the expressions whose values a node gives to variables.
+// A value given only to the blank identifier is not one.
 func assignedValues(n ast.Node) []ast.Expr {
 	switch s := n.(type) {
 	case *ast.AssignStmt:
@@ -3597,23 +3637,33 @@ func assignedValues(n ast.Node) []ast.Expr {
 			lhs[i] = name
 		}
 		return namedValues(lhs, s.Values)
+	case *ast.RangeStmt:
+		if s.Value != nil && !isBlank(s.Value) {
+			return []ast.Expr{s.X}
+		}
 	}
 	return nil
 }
 
-// namedValues returns the values of a one-to-one assignment whose target is not
-// the blank identifier.
+// namedValues returns the values of an assignment that reach a target other than
+// the blank identifier. One call assigned to several targets may reach any.
 func namedValues(lhs, rhs []ast.Expr) []ast.Expr {
 	if len(lhs) != len(rhs) {
-		return nil
+		return rhs
 	}
 	var values []ast.Expr
 	for i, target := range lhs {
-		if id, ok := target.(*ast.Ident); !ok || id.Name != "_" {
+		if !isBlank(target) {
 			values = append(values, rhs[i])
 		}
 	}
 	return values
+}
+
+// isBlank reports whether x is the blank identifier.
+func isBlank(x ast.Expr) bool {
+	id, ok := x.(*ast.Ident)
+	return ok && id.Name == "_"
 }
 
 // assignmentTargets returns the identifiers a node assigns to, counting
