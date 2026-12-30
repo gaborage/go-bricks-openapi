@@ -16,7 +16,7 @@ const duplicateRouteWarning = "route %s %s at %s is the same route node as %s %s
 	"— documenting the first; the second is dropped from the spec"
 
 // routeNodeKey identifies the echo router node a method and a raw go-bricks
-// path land on. It is a port of go-bricks v0.75.0's server.routeNodeKey: a
+// path land on. It is a port of go-bricks v0.77.0's server.routeNodeKey: a
 // missing leading slash is added; an unescaped ':' starts a parameter anywhere
 // in the path and its name (paramNameEnd) is dropped; an escaped "\:" is a
 // literal colon and is kept verbatim, the one opening an inline verb included,

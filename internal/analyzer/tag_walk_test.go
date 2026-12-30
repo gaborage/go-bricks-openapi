@@ -70,7 +70,7 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 }
 
 // TestParamTagWalk pins which parameter tags are refused where. Every verdict
-// is go-bricks v0.75.0's own: server.WrapHandler panics on each row with a
+// is go-bricks v0.77.0's own: server.WrapHandler panics on each row with a
 // path, at that path for that reason, and accepts the rest.
 func TestParamTagWalk(t *testing.T) {
 	const q = "`query:\"q\"`"
