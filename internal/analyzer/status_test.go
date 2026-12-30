@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -283,9 +284,10 @@ func TestExtractSuccessStatusControlFlowDependent(t *testing.T) {
 			0,
 		},
 		{
+			// The branch declares a variable of its own, not the returned one.
 			"conditional_binding",
 			"\tif req.Name == \"\" {\n\t\tres := server.Created(req)\n\t\t_ = res\n\t}\n\tres := server.Accepted(req)\n\treturn res, nil",
-			0,
+			202,
 		},
 		{
 			"status_write_inside_loop",
@@ -345,9 +347,10 @@ func TestExtractSuccessStatusAmbiguousBinding(t *testing.T) {
 			0,
 		},
 		{
+			// Two variables sharing a name: the last return's is unambiguous.
 			"defined_twice_in_branches",
 			"\tif req.Name == \"\" {\n\t\tres := server.Created(req)\n\t\treturn res, nil\n\t}\n\tres := server.Accepted(req)\n\treturn res, nil",
-			0,
+			202,
 		},
 		{
 			"status_write_after_ambiguity_ignored",
@@ -359,6 +362,81 @@ func TestExtractSuccessStatusAmbiguousBinding(t *testing.T) {
 			"\t_ = server.Created(req)\n\t_ = server.Accepted(req)\n\treturn server.Accepted(req), nil",
 			202,
 		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, statusForHandlerBody(t, tt.body))
+		})
+	}
+}
+
+// TestExtractSuccessStatusShadowedResult pins that a binding belongs to a
+// declaration, not to a name (issue 234): a same-named variable of a nested
+// block neither invalidates the outer one nor borrows its status, while a plain
+// assignment there still targets the outer one.
+func TestExtractSuccessStatusShadowedResult(t *testing.T) {
+	const branch = "\tres := server.Created(req)\n\tif req.Dry {\n\t\t%s\n\t}\n\treturn res, nil"
+	const pointer = "\tres := &server.Result[Resp]{Status: 201}\n\tif req.Dry {\n\t\t%s\n\t}\n\treturn res, nil"
+	tests := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"short_decl", fmt.Sprintf(branch, "res := server.Result[Resp]{}\n\t\t_ = res"), 201},
+		{"var_decl", fmt.Sprintf(branch, "var res server.Result[Resp]\n\t\t_ = res"), 201},
+		{"multi_value_decl", fmt.Sprintf(branch, "res, err := build(req)\n\t\t_, _ = res, err"), 201},
+		{"write_to_shadow", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tres.Status = 202\n\t\t_ = res"), 201},
+		{"reassigned_shadow", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tres = server.Accepted(req)\n\t\t_ = res"), 201},
+		{"if_initializer", "\tres := server.Created(req)\n\tif res := check(req); res != nil {\n\t\tlog(res)\n\t}\n\treturn res, nil", 201},
+		{"write_before_shadow", fmt.Sprintf(branch, "res.Status = 202\n\t\tres := server.Accepted(req)\n\t\t_ = res"), 0},
+		{"assignment_not_shadow", fmt.Sprintf(branch, "res = server.Accepted(req)"), 0},
+		{"write_through_address_shadow", fmt.Sprintf(branch, "res := &res\n\t\tres.Status = 202"), 0},
+		{"write_through_address_var", fmt.Sprintf(branch, "var p = &(res)\n\t\tp.Status = 202"), 0},
+		{"write_through_address_in_a_multi_assign", fmt.Sprintf(branch, "n, p := 1, &res\n\t\tp.Status = 200 + n"), 0},
+		{"write_through_address_in_a_slice", fmt.Sprintf(branch, "res := []*server.Result[Resp]{&res}\n\t\tres[0].Status = 202"), 0},
+		{"write_through_address_in_a_field", fmt.Sprintf(branch, "res := holder{r: &res}\n\t\tres.r.Status = 202"), 0},
+		{"write_through_address_from_a_call", fmt.Sprintf(branch, "res, ok := wrap(&res)\n\t\tres.Status = 202\n\t\t_ = ok"), 0},
+		{"write_through_ranged_address", fmt.Sprintf(branch, "for _, res := range []*server.Result[Resp]{&res} {\n\t\t\tres.Status = 202\n\t\t}"), 0},
+		{"write_through_address_in_a_map_key", fmt.Sprintf(branch, "res := map[*server.Result[Resp]]bool{&res: true}\n\t\tfor p := range res {\n\t\t\tp.Status = 202\n\t\t}"), 0},
+		{"write_through_ranged_map_key", fmt.Sprintf(branch, "for res := range map[*server.Result[Resp]]bool{&res: true} {\n\t\t\tres.Status = 202\n\t\t}"), 0},
+		{"write_through_pointer_in_a_map_key", "\tres := &server.Result[Resp]{Status: 201}\n\tif req.Dry {\n\t\tfor res := range map[*server.Result[Resp]]bool{res: true} {" +
+			"\n\t\t\tres.Status = 202\n\t\t}\n\t}\n\treturn res, nil", 0},
+		{"write_through_received_address", fmt.Sprintf(branch, "ch <- &res\n\t\tres := <-ch\n\t\tres.Status = 202"), 0},
+		{"write_through_status_address", fmt.Sprintf(branch, "res := &res.Status\n\t\t*res = 202"), 0},
+		{"write_through_address_in_a_selected_call", fmt.Sprintf(branch, "res := wrap(&res).r\n\t\tres.Status = 202"), 0},
+		{"address_of_shadow_in_a_slice", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tps := []*server.Result[Resp]{&res}\n\t\tps[0].Status = 202"), 201},
+		{"address_of_another_field", fmt.Sprintf(branch, "data := &res.Data\n\t\tdata.ID = 1"), 201},
+		{"write_through_pointer_in_a_named_map_key", "\tres := &server.Result[Resp]{Status: 201}\n\tfor p := range (keys{res: true}) {\n\t\tp.Status = 202\n\t}\n\treturn res, nil", 0},
+		{"field_named_like_the_result_is_read_as_a_key", "\tres := &server.Result[Resp]{Status: 201}\n\tif req.Dry {\n\t\th := holder{res: nil}\n\t\t_ = h\n\t}\n\treturn res, nil", 0},
+		{"pointer_read_without_a_copy", "\tres := &server.Result[Resp]{Status: 201}\n\tok, v, d := res != nil, *res, res.Data\n\t_, _, _ = ok, v, d\n\treturn res, nil", 201},
+		{"write_through_dereferenced_status_address", fmt.Sprintf(pointer, "res := &(*res).Status\n\t\t*res = 202"), 0},
+		{"write_through_dereference", fmt.Sprintf(pointer, "(*res).Status = 202"), 0},
+		{"assignment_through_dereference", fmt.Sprintf(pointer, "*res = server.Accepted(req)"), 0},
+		{"write_through_inline_address", fmt.Sprintf(branch, "(&res).Status = 202"), 0},
+		{"incremented_status", fmt.Sprintf(branch, "res.Status++"), 0},
+		{"status_as_a_range_target", fmt.Sprintf(branch, "for _, res.Status = range codes {\n\t\t}"), 0},
+		{"range_shadow", fmt.Sprintf(branch, "for _, res := range all {\n\t\t\t_ = res\n\t\t}"), 201},
+		{"pointer_in_a_compared_call", fmt.Sprintf(pointer, "ok := reset(res) != nil\n\t\t_ = ok"), 0},
+		{"pointer_in_a_condition_call", fmt.Sprintf(pointer, "if reset(res) {\n\t\t\treturn nil, fail\n\t\t}"), 0},
+		{"pointer_in_a_discarded_call", fmt.Sprintf(pointer, "_ = reset(res)"), 0},
+		{"pointer_in_a_bare_call", fmt.Sprintf(pointer, "reset(res)"), 0},
+		{"address_in_a_deferred_call", fmt.Sprintf(branch, "defer reset(&res)"), 0},
+		{"value_in_a_call", fmt.Sprintf(branch, "log(res)"), 201},
+		{"field_in_a_call", fmt.Sprintf(pointer, "log(res.Data, res.Status)"), 201},
+		{"shadow_in_a_call", fmt.Sprintf(branch, "res := &server.Result[Resp]{}\n\t\treset(res)"), 201},
+		{"captured_write", fmt.Sprintf(branch, "func() { res.Status = 202 }()"), 0},
+		{"captured_address_in_a_call", fmt.Sprintf(branch, "func() { reset(&res) }()"), 0},
+		{"closure_local_write", fmt.Sprintf(branch, "func() {\n\t\t\tres := server.Accepted(req)\n\t\t\tres.Status = 202\n\t\t}()"), 201},
+		{"closure_parameter_write", fmt.Sprintf(branch, "f := func(res *server.Result[Resp]) { res.Status = 202 }\n\t\t_ = f"), 201},
+		{"address_to_blank", fmt.Sprintf(branch, "_ = &res"), 201},
+		{"address_of_shadow", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tp := &res\n\t\tp.Status = 202"), 201},
+		{"copy_of_a_value", fmt.Sprintf(branch, "p := res\n\t\tp.Status = 202\n\t\t_ = p"), 201},
+		{"write_through_pointer_copy", "\tres := &server.Result[Resp]{Status: 201}\n\tif req.Dry {\n\t\tres := res\n\t\tres.Status = 202\n\t}\n\treturn res, nil", 0},
+		{"pointer_to_blank", "\tres := &server.Result[Resp]{Status: 201}\n\t_ = res\n\treturn res, nil", 201},
+		{"assignment_in_a_multi_value_decl", "\tres := server.Created(req)\n\tres, err := build(req)\n\treturn res, err", 0},
+		{"returned_shadow_is_not_the_outer", "\tres := server.Created(req)\n\t_ = res\n\t{\n\t\tres := build(req)\n\t\treturn res, nil\n\t}", 0},
+		{"returned_address_of_shadow", "\tres := server.Created(req)\n\t_ = res\n\t{\n\t\tres := build(req)\n\t\treturn &res, nil\n\t}", 0},
+		{"package_variable", "\tcached = server.Created(req)\n\treturn cached, nil", 201},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -551,6 +629,8 @@ func handle(req Req, ctx server.HandlerContext) (res server.Result[Resp], apiErr
 			"\tres = server.Created(req)\n\tif req.Name == \"\" {\n\t\tres = server.Accepted(req)\n\t}\n\treturn",
 			0,
 		},
+		{"declared_beside_another", "\tres, n := server.Created(req), 1\n\t_ = n\n\treturn", 0},
+		{"shadowed", "\tres = server.Created(req)\n\tif req.Dry {\n\t\tres := server.Accepted(req)\n\t\t_ = res\n\t}\n\treturn", 201},
 		{"other_identifier_bound", "\tout := server.Created(req)\n\t_ = out\n\treturn", 0},
 	}
 	for _, tt := range tests {

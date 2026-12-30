@@ -199,7 +199,7 @@ func secondNamedResult(funcDecl *ast.FuncDecl) string {
 // chain in effect there set on the collector.
 func (c *headerCollector) walk(body *ast.BlockStmt, outer map[string]binding, visit func(ast.Node)) {
 	walkScoped(body, outer, func(n ast.Node, scopes constScopes) {
-		if c.inClosure(n) {
+		if withinAny(c.closures, n) {
 			return
 		}
 		c.scopes = scopes
@@ -354,14 +354,9 @@ func (c *headerCollector) servingAfter(n ast.Node) []*ast.ReturnStmt {
 	return out
 }
 
-// inClosure reports whether n lies inside one of the body's function literals.
-func (c *headerCollector) inClosure(n ast.Node) bool {
-	for _, lit := range c.closures {
-		if lit.Pos() <= n.Pos() && n.End() <= lit.End() {
-			return true
-		}
-	}
-	return false
+// withinAny reports whether n lies inside one of nodes.
+func withinAny(nodes []ast.Node, n ast.Node) bool {
+	return slices.ContainsFunc(nodes, func(outer ast.Node) bool { return within(outer, n) })
 }
 
 // names keeps the writes a serving return of their target can follow: first
