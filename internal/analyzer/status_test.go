@@ -377,6 +377,7 @@ func TestExtractSuccessStatusAmbiguousBinding(t *testing.T) {
 // assignment there still targets the outer one.
 func TestExtractSuccessStatusShadowedResult(t *testing.T) {
 	const branch = "\tres := server.Created(req)\n\tif req.Dry {\n\t\t%s\n\t}\n\treturn res, nil"
+	const pointer = "\tres := &server.Result[Resp]{Status: 201}\n\tif req.Dry {\n\t\t%s\n\t}\n\treturn res, nil"
 	tests := []struct {
 		name string
 		body string
@@ -409,6 +410,25 @@ func TestExtractSuccessStatusShadowedResult(t *testing.T) {
 		{"write_through_pointer_in_a_named_map_key", "\tres := &server.Result[Resp]{Status: 201}\n\tfor p := range (keys{res: true}) {\n\t\tp.Status = 202\n\t}\n\treturn res, nil", 0},
 		{"field_named_like_the_result_is_read_as_a_key", "\tres := &server.Result[Resp]{Status: 201}\n\tif req.Dry {\n\t\th := holder{res: nil}\n\t\t_ = h\n\t}\n\treturn res, nil", 0},
 		{"pointer_read_without_a_copy", "\tres := &server.Result[Resp]{Status: 201}\n\tok, v, d := res != nil, *res, res.Data\n\t_, _, _ = ok, v, d\n\treturn res, nil", 201},
+		{"write_through_dereferenced_status_address", fmt.Sprintf(pointer, "res := &(*res).Status\n\t\t*res = 202"), 0},
+		{"write_through_dereference", fmt.Sprintf(pointer, "(*res).Status = 202"), 0},
+		{"assignment_through_dereference", fmt.Sprintf(pointer, "*res = server.Accepted(req)"), 0},
+		{"write_through_inline_address", fmt.Sprintf(branch, "(&res).Status = 202"), 0},
+		{"incremented_status", fmt.Sprintf(branch, "res.Status++"), 0},
+		{"status_as_a_range_target", fmt.Sprintf(branch, "for _, res.Status = range codes {\n\t\t}"), 0},
+		{"range_shadow", fmt.Sprintf(branch, "for _, res := range all {\n\t\t\t_ = res\n\t\t}"), 201},
+		{"pointer_in_a_compared_call", fmt.Sprintf(pointer, "ok := reset(res) != nil\n\t\t_ = ok"), 0},
+		{"pointer_in_a_condition_call", fmt.Sprintf(pointer, "if reset(res) {\n\t\t\treturn nil, fail\n\t\t}"), 0},
+		{"pointer_in_a_discarded_call", fmt.Sprintf(pointer, "_ = reset(res)"), 0},
+		{"pointer_in_a_bare_call", fmt.Sprintf(pointer, "reset(res)"), 0},
+		{"address_in_a_deferred_call", fmt.Sprintf(branch, "defer reset(&res)"), 0},
+		{"value_in_a_call", fmt.Sprintf(branch, "log(res)"), 201},
+		{"field_in_a_call", fmt.Sprintf(pointer, "log(res.Data, res.Status)"), 201},
+		{"shadow_in_a_call", fmt.Sprintf(branch, "res := &server.Result[Resp]{}\n\t\treset(res)"), 201},
+		{"captured_write", fmt.Sprintf(branch, "func() { res.Status = 202 }()"), 0},
+		{"captured_address_in_a_call", fmt.Sprintf(branch, "func() { reset(&res) }()"), 0},
+		{"closure_local_write", fmt.Sprintf(branch, "func() {\n\t\t\tres := server.Accepted(req)\n\t\t\tres.Status = 202\n\t\t}()"), 201},
+		{"closure_parameter_write", fmt.Sprintf(branch, "f := func(res *server.Result[Resp]) { res.Status = 202 }\n\t\t_ = f"), 201},
 		{"address_to_blank", fmt.Sprintf(branch, "_ = &res"), 201},
 		{"address_of_shadow", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tp := &res\n\t\tp.Status = 202"), 201},
 		{"copy_of_a_value", fmt.Sprintf(branch, "p := res\n\t\tp.Status = 202\n\t\t_ = p"), 201},
