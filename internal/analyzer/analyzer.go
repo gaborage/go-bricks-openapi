@@ -3253,7 +3253,9 @@ func (a *ProjectAnalyzer) findHandlerInFile(
 // A 304 is conditional in practice (an ETag match), so it does not take part in
 // last-wins: it is reported as notModified beside the status of the other
 // returns. It is the status itself only when the handler serves nothing else,
-// that is when every other return is recognizably an error's (servesNothing).
+// that is when every other return is recognizably an error's (knownError).
+// go-bricks drops the result beside a non-nil error, so such a return documents
+// no success status, whatever its result.
 func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) (status int, notModified bool) {
 	if funcDecl.Body == nil {
 		return 0, false
@@ -3263,7 +3265,7 @@ func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAli
 	servesUnknown := false
 	c.walk(func(n ast.Node) {
 		ret, ok := n.(*ast.ReturnStmt)
-		if !ok {
+		if !ok || c.knownError(ret) {
 			return
 		}
 		switch s := c.statusFromReturn(ret); {
@@ -3271,7 +3273,7 @@ func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAli
 			notModified = true
 		case s != 0:
 			status = s // last-wins: keep scanning, terminal return is authoritative
-		case !c.servesNothing(ret):
+		default:
 			servesUnknown = true
 		}
 	})
@@ -3346,24 +3348,13 @@ type bindingCollector struct {
 	rewritable map[varDeclKey]struct{}
 }
 
-// servesNothing reports whether a return is recognizably an error's: a wrapper
-// literal, its address taken or not, or nil as the result, and an error known
-// not to be nil. go-bricks drops the result only when the error is non-nil, so
-// an error that may be nil, like a returned variable or call (return res, err),
-// may still serve the default response.
-func (c *bindingCollector) servesNothing(ret *ast.ReturnStmt) bool {
-	if len(ret.Results) != 2 || !c.knownError(ret) {
-		return false
-	}
-	result := stripAddressOf(ret.Results[0])
-	_, literal := result.(*ast.CompositeLit)
-	return literal || isNilIdent(result)
-}
-
 // knownError reports whether a return's error cannot be nil: a go-bricks error
 // constructor call, or a variable an enclosing `if err != nil` checked. Any
 // other call may return nil, even one handed a checked error.
 func (c *bindingCollector) knownError(ret *ast.ReturnStmt) bool {
+	if len(ret.Results) != 2 {
+		return false
+	}
 	switch e := ast.Unparen(ret.Results[1]).(type) {
 	case *ast.CallExpr:
 		return c.constructsError(e)
