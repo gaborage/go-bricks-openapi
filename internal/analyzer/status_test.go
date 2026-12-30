@@ -730,6 +730,48 @@ func TestFirstNamedResult(t *testing.T) {
 	}
 }
 
+// TestExtractSuccessStatusRewrittenNamedResult pins that a 304 does not count as
+// the only status when a deferred closure can clear the named error, or change
+// the named result, after the return.
+func TestExtractSuccessStatusRewrittenNamedResult(t *testing.T) {
+	const named = "(res server.Result[Resp], err server.IAPIError)"
+	const fail = "\tif req.Fail {\n\t\treturn server.NewResult(200, Resp{}), server.NewNotFoundError(\"item\")\n\t}\n"
+	const checked = "\tif bad := m.check(req); bad != nil {\n\t\treturn server.Result[Resp]{}, bad\n\t}\n"
+	const last = "\treturn server.NewResult(304, Resp{}), nil"
+	tests := []struct {
+		name        string
+		results     string
+		body        string
+		want        int
+		notModified bool
+	}{
+		{"no_closure", named, fail + last, 304, false},
+		{"error_cleared", named, "\tdefer func() { err = nil }()\n" + fail + last, 200, true},
+		{"checked_error_cleared", named, "\tdefer func() { err = nil }()\n" + checked + last, 0, true},
+		{"error_cleared_through_its_address", named, "\tdefer clearError(&err)\n" + fail + last, 200, true},
+		{"status_changed", named, "\tdefer func() { res.Status = 200 }()\n" + last, 0, true},
+		{"result_replaced", named, "\tdefer func() { res = server.Created(Resp{}) }()\n" + last, 0, true},
+		{"created_with_status_changed", named, "\tdefer func() { res.Status = 200 }()\n\treturn server.Created(Resp{}), nil", 201, false},
+		{"headers_changed", named, "\tdefer func() { res.Headers = etag }()\n" + fail + last, 304, false},
+		{"results_read", named, "\tdefer func() { log(res, err) }()\n" + fail + last, 304, false},
+		{"other_variable_of_the_closure", named, "\tdefer func() {\n\t\terr := m.close()\n\t\tlog(err)\n\t}()\n" + fail + last, 304, false},
+		{"blank_results", "(_ server.Result[Resp], _ server.IAPIError)", "\tdefer func() { _ = m.close() }()\n" + fail + last, 304, false},
+		{"unnamed_results", "(server.Result[Resp], server.IAPIError)", "\tvar err error\n\tdefer func() { err = nil }()\n" + fail + last, 304, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package mod\n\nfunc handle(req Req) " + tt.results + " {\n" + tt.body + "\n}\n"
+			file, err := parser.ParseFile(token.NewFileSet(), "handler.go", src, 0)
+			require.NoError(t, err)
+			fn, ok := file.Decls[0].(*ast.FuncDecl)
+			require.True(t, ok)
+			status, notModified := New(t.TempDir()).extractSuccessStatus(fn, nil)
+			assert.Equal(t, tt.want, status)
+			assert.Equal(t, tt.notModified, notModified)
+		})
+	}
+}
+
 // TestPackageLevelNilProvesNothing pins that a package declaring its own nil,
 // in any file a build compiles, gets no error excluded by a comparison with it.
 func TestPackageLevelNilProvesNothing(t *testing.T) {

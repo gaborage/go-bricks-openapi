@@ -3282,7 +3282,8 @@ func (a *ProjectAnalyzer) findHandlerInFile(
 // A 304 is conditional in practice (an ETag match), so it does not take part in
 // last-wins: it is reported as notModified beside the status of the other
 // returns. It is the status itself only when the handler serves nothing else,
-// that is when every other return is recognizably an error's (knownError).
+// that is when every other return is recognizably an error's (knownError) and
+// no deferred closure can rewrite a named result (outputRewritable).
 // go-bricks drops the result beside a non-nil error, so such a return documents
 // no success status, whatever its result.
 func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) (status int, notModified bool) {
@@ -3300,6 +3301,8 @@ func (a *ProjectAnalyzer) extractSuccessStatus(funcDecl *ast.FuncDecl, serverAli
 		switch s := c.statusFromReturn(ret); {
 		case s == http.StatusNotModified:
 			notModified = true
+			// A deferred write can still turn this 304 into another status.
+			servesUnknown = servesUnknown || c.outputRewritable(0)
 		case s != 0:
 			status = s // last-wins: keep scanning, terminal return is authoritative
 		default:
@@ -3361,6 +3364,8 @@ type bindingCollector struct {
 	// naked return returns.
 	outer       map[string]binding
 	namedResult varDeclKey
+	// outputs are all the named results in order, none when they are unnamed.
+	outputs []varDeclKey
 	// closures are the body's function literals, whose nodes are skipped.
 	closures []ast.Node
 	// scopes is the binding chain in effect at the node being visited.
@@ -3379,9 +3384,10 @@ type bindingCollector struct {
 
 // knownError reports whether a return's error cannot be nil: a go-bricks error
 // constructor call, or a variable an enclosing `if err != nil` checked. Any
-// other call may return nil, even one handed a checked error.
+// other call may return nil, even one handed a checked error, and a deferred
+// closure may clear a named error result after the return.
 func (c *bindingCollector) knownError(ret *ast.ReturnStmt) bool {
-	if len(ret.Results) != 2 {
+	if len(ret.Results) != 2 || c.outputRewritable(1) {
 		return false
 	}
 	switch e := ast.Unparen(ret.Results[1]).(type) {
@@ -3391,6 +3397,17 @@ func (c *bindingCollector) knownError(ret *ast.ReturnStmt) bool {
 		return c.checkedNonNil(e, ret)
 	}
 	return false
+}
+
+// outputRewritable reports whether the i-th result is a named one that can be
+// rewritten out of sight, so that a return statement's operand is not
+// necessarily what the caller receives. Nothing can write a blank result.
+func (c *bindingCollector) outputRewritable(i int) bool {
+	if i >= len(c.outputs) || c.outputs[i].name == "_" {
+		return false
+	}
+	_, ok := c.rewritable[c.outputs[i]]
+	return ok
 }
 
 // constructsError reports whether call is a go-bricks error constructor, or a
@@ -3556,6 +3573,21 @@ func firstNamedResult(funcDecl *ast.FuncDecl) string {
 	return results.List[0].Names[0].Name
 }
 
+// namedOutputs returns the declarations of a function's named results in order,
+// or none when they are unnamed. The function must have a body.
+func namedOutputs(funcDecl *ast.FuncDecl) []varDeclKey {
+	if funcDecl.Type.Results == nil {
+		return nil
+	}
+	var outputs []varDeclKey
+	for _, field := range funcDecl.Type.Results.List {
+		for _, name := range field.Names {
+			outputs = append(outputs, varDeclKey{name: name.Name, from: funcDecl.Body.Pos()})
+		}
+	}
+	return outputs
+}
+
 // newBindingCollector prepares a collector for a handler that has a body.
 func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) *bindingCollector {
 	body := funcDecl.Body
@@ -3565,6 +3597,7 @@ func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAlia
 		body:          body,
 		outer:         funcTypeBindings(funcDecl.Type, receiverVarName(funcDecl.Recv), body.Pos()),
 		namedResult:   varDeclKey{name: firstNamedResult(funcDecl), from: body.Pos()},
+		outputs:       namedOutputs(funcDecl),
 		closures:      functionLiterals(body),
 		shadows:       newShadowIndex(funcDecl),
 		bindings:      make(map[varDeclKey]*resultBinding),
