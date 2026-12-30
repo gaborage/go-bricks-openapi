@@ -729,3 +729,53 @@ func TestFirstNamedResult(t *testing.T) {
 		})
 	}
 }
+
+// TestPackageLevelNilProvesNothing pins that a package declaring its own nil,
+// in any of its files, gets no error excluded by a comparison with it.
+func TestPackageLevelNilProvesNothing(t *testing.T) {
+	const module = `package mod
+
+import (
+	"github.com/gaborage/go-bricks/app"
+	"github.com/gaborage/go-bricks/server"
+)
+
+type Module struct{}
+
+type Req struct{}
+
+type Resp struct{ ID string }
+
+func (m *Module) Name() string                   { return "mod" }
+func (m *Module) Init(deps *app.ModuleDeps) error { return failure }
+func (m *Module) Shutdown() error                 { return failure }
+
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	server.GET(hr, r, "/item", m.get)
+}
+
+func (m *Module) get(req Req, ctx server.HandlerContext) (server.Result[Resp], server.IAPIError) {
+	err := m.check(req)
+	if err != nil {
+		return server.Result[Resp]{}, err
+	}
+	return server.NewResult(304, Resp{}), err
+}
+`
+	for _, tt := range []struct {
+		name        string
+		other       string
+		want        int
+		notModified bool
+	}{
+		{"predeclared", "package mod\n\nvar failure error\n", 304, false},
+		{"redeclared_in_another_file", "package mod\n\nvar failure, nil error\n", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, routes := analyzeProjectRoutes(t, map[string]string{"module.go": module, "other.go": tt.other})
+			require.Len(t, routes, 1)
+			assert.Equal(t, tt.want, routes[0].SuccessStatus)
+			assert.Equal(t, tt.notModified, routes[0].NotModified)
+		})
+	}
+}

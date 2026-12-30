@@ -2332,6 +2332,30 @@ func (a *ProjectAnalyzer) packageConstants(filePath, packageName string) map[str
 	return consts
 }
 
+// packageDeclares reports whether a file in filePath's directory declares name
+// as a package-level constant or variable.
+func (a *ProjectAnalyzer) packageDeclares(filePath, name string) bool {
+	if filePath == "" {
+		return false
+	}
+	files, _ := a.parsePackageDir(filepath.Dir(filePath)) // cached: route analysis already parsed it
+	for _, file := range files {
+		if slices.ContainsFunc(file.Decls, func(d ast.Decl) bool { return declaresValue(d, name) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// declaresValue reports whether decl declares a constant or variable called name.
+func declaresValue(decl ast.Decl, name string) bool {
+	gen, ok := decl.(*ast.GenDecl)
+	return ok && slices.ContainsFunc(gen.Specs, func(spec ast.Spec) bool {
+		vs, ok := spec.(*ast.ValueSpec)
+		return ok && slices.ContainsFunc(vs.Names, func(id *ast.Ident) bool { return id.Name == name })
+	})
+}
+
 // extractStringFromExpr extracts string value from an expression
 func (a *ProjectAnalyzer) extractStringFromExpr(expr ast.Expr) string {
 	value, _ := stringLiteralValue(expr)
@@ -3407,7 +3431,7 @@ func (c *bindingCollector) checkedNonNil(id *ast.Ident, ret *ast.ReturnStmt) boo
 // predeclared nil, so that a comparison with nil there proves nothing.
 func (c *bindingCollector) shadowsNil(pos token.Pos) bool {
 	_, shadowed := c.scopes.resolve("nil", pos)
-	return shadowed
+	return shadowed || c.analyzer.packageDeclares(c.analyzer.fileSet.Position(pos).Filename, "nil")
 }
 
 // requiresNonNil reports whether cond holds only when name is not nil: it is
