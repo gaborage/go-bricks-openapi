@@ -2332,19 +2332,24 @@ func (a *ProjectAnalyzer) packageConstants(filePath, packageName string) map[str
 	return consts
 }
 
-// packageDeclares reports whether a file in filePath's directory declares name
-// as a package-level constant or variable.
-func (a *ProjectAnalyzer) packageDeclares(filePath, name string) bool {
-	if filePath == "" {
+// packageDeclares reports whether the package of the file at path declares name
+// as a package-level constant or variable, in a file some build compiles
+// (buildExcluded).
+func (a *ProjectAnalyzer) packageDeclares(path, name string) bool {
+	if path == "" {
 		return false
 	}
-	files, _ := a.parsePackageDir(filepath.Dir(filePath)) // cached: route analysis already parsed it
-	for _, file := range files {
-		if slices.ContainsFunc(file.Decls, func(d ast.Decl) bool { return declaresValue(d, name) }) {
-			return true
-		}
+	files, _ := a.parsePackageDir(filepath.Dir(path)) // cached: route analysis already parsed it
+	file, ok := files[path]
+	if !ok {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(a.samePackageFiles(file, path), func(pf pkgFile) bool {
+		if pf.path != path && buildExcluded(pf.path, pf.file) {
+			return false
+		}
+		return slices.ContainsFunc(pf.file.Decls, func(d ast.Decl) bool { return declaresValue(d, name) })
+	})
 }
 
 // declaresValue reports whether decl declares a constant or variable called name.

@@ -731,7 +731,7 @@ func TestFirstNamedResult(t *testing.T) {
 }
 
 // TestPackageLevelNilProvesNothing pins that a package declaring its own nil,
-// in any of its files, gets no error excluded by a comparison with it.
+// in any file a build compiles, gets no error excluded by a comparison with it.
 func TestPackageLevelNilProvesNothing(t *testing.T) {
 	const module = `package mod
 
@@ -770,6 +770,8 @@ func (m *Module) get(req Req, ctx server.HandlerContext) (server.Result[Resp], s
 	}{
 		{"predeclared", "package mod\n\nvar failure error\n", 304, false},
 		{"redeclared_in_another_file", "package mod\n\nvar failure, nil error\n", 0, true},
+		{"redeclared_in_another_package", "package main\n\nvar failure, nil error\n", 304, false},
+		{"redeclared_in_an_ignored_file", "//go:build ignore\n\npackage mod\n\nvar failure, nil error\n", 304, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, routes := analyzeProjectRoutes(t, map[string]string{"module.go": module, "other.go": tt.other})
