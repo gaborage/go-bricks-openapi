@@ -734,6 +734,32 @@ const joseUndocumentedDescription = "JOSE compact serialization (signed-then-enc
 	"is a base64url-encoded JWE compact form whose plaintext, after\n" +
 	"decrypt+verify, is its type's own JSON encoding, which is not documented.\n"
 
+// joseEnvelopeDescription is joseDescription for a server.ResultWithMeta[T]
+// response (issue 145): go-bricks seals its {data, meta} envelope, where a
+// server.Result[T] or bare payload is sealed alone. plaintextSchema is the
+// component data conforms to, or "" for an undocumented payload.
+func joseEnvelopeDescription(plaintextSchema string) string {
+	data := "data is its type's own JSON encoding, which is not documented;\n"
+	if plaintextSchema != "" {
+		data = fmt.Sprintf("data conforms to the %s schema — see\n%s;\n", plaintextSchema, refPath(plaintextSchema))
+	}
+	return "JOSE compact serialization (signed-then-encrypted). The wire payload\n" +
+		"is a base64url-encoded JWE compact form whose plaintext, after\n" +
+		"decrypt+verify, is a {data, meta} envelope:\n" + data +
+		"meta holds timestamp, traceId and any keys the handler adds.\n"
+}
+
+// joseSuccessDescription is a JOSE route's success description. An untyped
+// payload falls back to the SuccessResponse component, which is the whole
+// envelope already, so only a typed or undocumented one is described inside it.
+func (g *OpenAPIGenerator) joseSuccessDescription(route *models.Route) string {
+	plaintext := g.successPlaintextSchema(route)
+	if route.ResultWrapper == models.ResultWrapperResultWithMeta && !untypedPayload(route.Response) {
+		return joseEnvelopeDescription(plaintext)
+	}
+	return joseDescription(plaintext)
+}
+
 // joseAnonymousDescription is joseDescription for a JOSE request of anonymous
 // struct type (issue 171): its plaintext is that struct, which has no
 // component to name.
@@ -780,9 +806,9 @@ func jsonMediaRef(name string) map[string]*OpenAPIMediaType {
 // BusinessLogicError, which is invisible to static analysis, so it is never
 // emitted here. A route that documents a request body, and every JOSE route, also
 // answers 413 to a body over the size limit. The error schema
-// is JOSEErrorEnvelope for JOSE routes (pre-trust failures leak nothing beyond
-// {code,message}), RawErrorResponse for raw routes, and ErrorResponse
-// otherwise.
+// is JOSEErrorEnvelope for JOSE routes' pre-trust failures (they leak nothing
+// beyond {code,message}; later ones are sealed, see addSealedError),
+// RawErrorResponse for raw routes, and ErrorResponse otherwise.
 //
 // JOSE 4xx schema selection is driven by EITHER side carrying jose tags. The
 // runtime enforces bidirectional symmetry at registration, but the analyzer runs
@@ -804,7 +830,7 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 	case joseResponse:
 		// Description on the Response Object names the plaintext schema; the Media
 		// Type schema describes the wire shape (a string token).
-		success.Description = joseDescription(g.successPlaintextSchema(route))
+		success.Description = g.joseSuccessDescription(route)
 		success.Content = map[string]*OpenAPIMediaType{mediaJOSE: {Schema: joseTokenSchema()}}
 	case route.RawResponse:
 		success.Content = map[string]*OpenAPIMediaType{mediaJSON: {Schema: responsePayloadSchema(route.Response)}}
@@ -825,9 +851,11 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 	}
 	// JOSE routes carry the full pre-trust failure catalog: 401 for
 	// decrypt/verify/kid failures (the primary class), 415 for a plaintext
-	// request on a sealed route. Post-trust failures (after inbound verify)
-	// are sealed application/jose envelopes; pre-trust ones cannot be (no
-	// established keys), hence the dual 500 content.
+	// request on a sealed route. Pre-trust failures are never sealed (no
+	// established keys); every failure after inbound verify is. A 400
+	// (malformed token, or failed validation) and a 500 can be either, so they
+	// carry both media types; the framework's own 401, 413 and 415 only
+	// happen before verify.
 	if g.answersBodyTooLarge(route) {
 		responses["413"] = bodyTooLargeResponse(errorSchema)
 	}
@@ -840,7 +868,8 @@ func (g *OpenAPIGenerator) buildResponses(route *models.Route) map[string]*OpenA
 			Description: "Unsupported Media Type — plaintext request on a JOSE route (JOSE_PLAINTEXT_REJECTED)",
 			Content:     jsonMediaRef(errorSchema),
 		}
-		responses["500"].Content[mediaJOSE] = &OpenAPIMediaType{Schema: joseTokenSchema()}
+		addSealedError(responses["400"])
+		addSealedError(responses["500"])
 	}
 	addDeclaredErrorResponses(responses, route, errorSchema)
 	if route.NotModified {
@@ -950,21 +979,46 @@ func responseHeaders(names []string) map[string]*OpenAPIHeader {
 	return headers
 }
 
-// addDeclaredErrorResponses adds one response per status declared by the
-// route's `//openapi:errors` Directive, reusing the route's error-envelope $ref
-// and describing each with the canonical HTTP status text. A code already
-// present — the 400/500 baseline, the JOSE 401/415 additions, or a repeat in
-// the directive itself — is skipped silently, so the baseline is never
-// rewritten by a declaration.
+// addSealedError documents that a JOSE route also answers response sealed: an
+// application/jose token whose plaintext, named in the description since the
+// media type's schema is the token, is the standard ErrorResponse envelope and
+// not the pre-trust one. It does nothing to a response that has it already.
+func addSealedError(response *OpenAPIResponse) {
+	if _, sealed := response.Content[mediaJOSE]; sealed {
+		return
+	}
+	if response.Content == nil {
+		response.Content = make(map[string]*OpenAPIMediaType, 1)
+	}
+	response.Content[mediaJOSE] = &OpenAPIMediaType{Schema: joseTokenSchema()}
+	response.Description += ". The application/jose body decrypts to the " + schemaErrorResponse +
+		" schema — see " + refPath(schemaErrorResponse) + "."
+}
+
+// addDeclaredErrorResponses adds one response per status the handler can
+// return, declared by the route's `//openapi:errors` Directive or inferred,
+// reusing the route's error-envelope $ref and describing each with the
+// canonical HTTP status text. A code already present — the 400/500 baseline,
+// or a repeat in the directive itself — is skipped silently, so the baseline
+// is never rewritten by a declaration.
+//
+// A JOSE route's handler runs after inbound verify, so its errors are sealed
+// (addSealedError): a new code is application/jose only, and one the framework
+// also answers before verify (401, 413, 415) gains it beside its own body.
 func addDeclaredErrorResponses(responses map[string]*OpenAPIResponse, route *models.Route, errorSchema string) {
+	sealed := errorSchema == schemaJOSEErrorEnvelope
 	for _, code := range route.ErrorStatuses {
 		key := strconv.Itoa(code)
-		if _, exists := responses[key]; exists {
-			continue
+		response, exists := responses[key]
+		if !exists {
+			response = &OpenAPIResponse{Description: errorStatusDescription(code)}
+			responses[key] = response
 		}
-		responses[key] = &OpenAPIResponse{
-			Description: errorStatusDescription(code),
-			Content:     jsonMediaRef(errorSchema),
+		switch {
+		case sealed:
+			addSealedError(response)
+		case !exists:
+			response.Content = jsonMediaRef(errorSchema)
 		}
 	}
 }
@@ -1023,13 +1077,20 @@ func (g *OpenAPIGenerator) successDescription(route *models.Route, code string, 
 func (g *OpenAPIGenerator) successPlaintextSchema(route *models.Route) string {
 	resp := route.Response
 	switch {
-	case resp != nil && resp.Name != "":
-		return schemaName(resp)
-	case resp != nil && resp.Resolution != nil:
-		return ""
-	default:
+	case untypedPayload(resp):
 		return schemaSuccessResponse
+	case resp.Name != "":
+		return schemaName(resp)
+	default:
+		return ""
 	}
+}
+
+// untypedPayload reports whether resp carries no type to document. It reads
+// resp rather than a schema name, which a project's own SuccessResponse type
+// can share with the generic fallback.
+func untypedPayload(resp *models.TypeInfo) bool {
+	return resp == nil || (resp.Name == "" && resp.Resolution == nil)
 }
 
 // successEnvelopeSchema builds the inline {data, meta} success envelope. data is
@@ -1322,7 +1383,7 @@ func (g *OpenAPIGenerator) createStandardSchemas(routes []models.Route) map[stri
 		if g.answersBodyTooLarge(r) {
 			used[schemaErrorResponse] = true
 		}
-		if r.Response != nil && r.Response.JOSE && g.successPlaintextSchema(r) == schemaSuccessResponse {
+		if r.Response != nil && r.Response.JOSE && untypedPayload(r.Response) {
 			used[schemaSuccessResponse] = true
 		}
 	}

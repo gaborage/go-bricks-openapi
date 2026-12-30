@@ -38,8 +38,12 @@ paths:
                 type: string
                 format: jose
         "400":
-          description: Bad Request — malformed request or failed validation
+          description: 'Bad Request — malformed request or failed validation. The application/jose body decrypts to the ErrorResponse schema — see #/components/schemas/ErrorResponse.'
           content:
+            application/jose:
+              schema:
+                type: string
+                format: jose
             application/json:
               schema:
                 $ref: '#/components/schemas/JOSEErrorEnvelope'
@@ -64,7 +68,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/JOSEErrorEnvelope'
         "500":
-          description: Internal Server Error
+          description: 'Internal Server Error. The application/jose body decrypts to the ErrorResponse schema — see #/components/schemas/ErrorResponse.'
           content:
             application/jose:
               schema:
