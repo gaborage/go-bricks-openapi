@@ -3366,6 +3366,9 @@ type bindingCollector struct {
 	namedResult varDeclKey
 	// outputs are all the named results in order, none when they are unnamed.
 	outputs []varDeclKey
+	// pointerResult marks a first result that is a pointer: whatever holds a
+	// copy of it can change the result it points to.
+	pointerResult bool
 	// closures are the body's function literals, whose nodes are skipped.
 	closures []ast.Node
 	// scopes is the binding chain in effect at the node being visited.
@@ -3378,7 +3381,8 @@ type bindingCollector struct {
 	// jumps marks a body with a goto, which can skip an assignment.
 	jumps bool
 	// rewritable are the variables a write at an unknown point can change: their
-	// address is taken, or a closure assigns them.
+	// address is taken, a closure assigns them, or a closure hands on the named
+	// pointer result.
 	rewritable map[varDeclKey]struct{}
 }
 
@@ -3588,6 +3592,16 @@ func namedOutputs(funcDecl *ast.FuncDecl) []varDeclKey {
 	return outputs
 }
 
+// returnsPointer reports whether a function's first result is a pointer.
+func returnsPointer(funcDecl *ast.FuncDecl) bool {
+	results := funcDecl.Type.Results
+	if results == nil || len(results.List) == 0 {
+		return false
+	}
+	_, ok := ast.Unparen(results.List[0].Type).(*ast.StarExpr)
+	return ok
+}
+
 // newBindingCollector prepares a collector for a handler that has a body.
 func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAliases map[string]struct{}) *bindingCollector {
 	body := funcDecl.Body
@@ -3598,6 +3612,7 @@ func (a *ProjectAnalyzer) newBindingCollector(funcDecl *ast.FuncDecl, serverAlia
 		outer:         funcTypeBindings(funcDecl.Type, receiverVarName(funcDecl.Recv), body.Pos()),
 		namedResult:   varDeclKey{name: firstNamedResult(funcDecl), from: body.Pos()},
 		outputs:       namedOutputs(funcDecl),
+		pointerResult: returnsPointer(funcDecl),
 		closures:      functionLiterals(body),
 		shadows:       newShadowIndex(funcDecl),
 		bindings:      make(map[varDeclKey]*resultBinding),
@@ -3822,13 +3837,18 @@ func (c *bindingCollector) markReferences(n ast.Node) bool {
 }
 
 // markIfBound invalidates the binding id names, if it has one; with pointerOnly,
-// only a binding to an address.
+// only a binding to an address. A named pointer result is rewritable once a
+// closure, which can run after the return, gives it another name.
 func (c *bindingCollector) markIfBound(id *ast.Ident, pointerOnly bool) {
 	if id == nil {
 		return
 	}
-	if binding, ok := c.bindings[c.declAt(id, id.Pos())]; ok && (binding.pointer || !pointerOnly) {
+	key := c.declAt(id, id.Pos())
+	if binding, ok := c.bindings[key]; ok && (binding.pointer || !pointerOnly) {
 		binding.ambiguous = true
+	}
+	if c.pointerResult && len(c.outputs) > 0 && c.outputs[0] == key && withinAny(c.closures, id) {
+		c.rewritable[key] = struct{}{}
 	}
 }
 

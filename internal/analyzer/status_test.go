@@ -735,6 +735,8 @@ func TestFirstNamedResult(t *testing.T) {
 // the named result, after the return.
 func TestExtractSuccessStatusRewrittenNamedResult(t *testing.T) {
 	const named = "(res server.Result[Resp], err server.IAPIError)"
+	const pointer = "(res *server.Result[Resp], err server.IAPIError)"
+	const lastPointer = "\treturn &server.Result[Resp]{Status: 304}, nil"
 	const fail = "\tif req.Fail {\n\t\treturn server.NewResult(200, Resp{}), server.NewNotFoundError(\"item\")\n\t}\n"
 	const checked = "\tif bad := m.check(req); bad != nil {\n\t\treturn server.Result[Resp]{}, bad\n\t}\n"
 	const last = "\treturn server.NewResult(304, Resp{}), nil"
@@ -755,6 +757,12 @@ func TestExtractSuccessStatusRewrittenNamedResult(t *testing.T) {
 		{"headers_changed", named, "\tdefer func() { res.Headers = etag }()\n" + fail + last, 304, false},
 		{"results_read", named, "\tdefer func() { log(res, err) }()\n" + fail + last, 304, false},
 		{"other_variable_of_the_closure", named, "\tdefer func() {\n\t\terr := m.close()\n\t\tlog(err)\n\t}()\n" + fail + last, 304, false},
+		{"pointer_passed_to_a_call", pointer, "\tdefer func() { reset(res) }()\n" + lastPointer, 0, true},
+		{"pointer_copied", pointer, "\tdefer func() {\n\t\tp := res\n\t\tp.Status = 200\n\t}()\n" + lastPointer, 0, true},
+		{"pointer_status_changed", pointer, "\tdefer func() { res.Status = 200 }()\n" + lastPointer, 0, true},
+		{"pointer_field_read", pointer, "\tdefer func() { log(res.Status, res == nil) }()\n" + lastPointer, 304, false},
+		{"pointer_passed_before_the_return", pointer, "\tlog(res)\n" + lastPointer, 304, false},
+		{"unnamed_pointer_result", "(*server.Result[Resp], server.IAPIError)", "\tvar res *server.Result[Resp]\n\tdefer func() { reset(res) }()\n" + lastPointer, 304, false},
 		{"blank_results", "(_ server.Result[Resp], _ server.IAPIError)", "\tdefer func() { _ = m.close() }()\n" + fail + last, 304, false},
 		{"unnamed_results", "(server.Result[Resp], server.IAPIError)", "\tvar err error\n\tdefer func() { err = nil }()\n" + fail + last, 304, false},
 	}
