@@ -13,7 +13,7 @@ import (
 	"github.com/gaborage/go-bricks-openapi/internal/models"
 )
 
-// TestRouteNodeKey pins the port of go-bricks v0.75.0's routeNodeKey: which
+// TestRouteNodeKey pins the port of go-bricks v0.77.0's routeNodeKey: which
 // method/path pairs echo treats as one route node.
 func TestRouteNodeKey(t *testing.T) {
 	tests := []struct {
