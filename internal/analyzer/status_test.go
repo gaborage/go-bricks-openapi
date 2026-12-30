@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -283,9 +284,10 @@ func TestExtractSuccessStatusControlFlowDependent(t *testing.T) {
 			0,
 		},
 		{
+			// The branch declares a variable of its own, not the returned one.
 			"conditional_binding",
 			"\tif req.Name == \"\" {\n\t\tres := server.Created(req)\n\t\t_ = res\n\t}\n\tres := server.Accepted(req)\n\treturn res, nil",
-			0,
+			202,
 		},
 		{
 			"status_write_inside_loop",
@@ -345,9 +347,10 @@ func TestExtractSuccessStatusAmbiguousBinding(t *testing.T) {
 			0,
 		},
 		{
+			// Two variables sharing a name: the last return's is unambiguous.
 			"defined_twice_in_branches",
 			"\tif req.Name == \"\" {\n\t\tres := server.Created(req)\n\t\treturn res, nil\n\t}\n\tres := server.Accepted(req)\n\treturn res, nil",
-			0,
+			202,
 		},
 		{
 			"status_write_after_ambiguity_ignored",
@@ -359,6 +362,37 @@ func TestExtractSuccessStatusAmbiguousBinding(t *testing.T) {
 			"\t_ = server.Created(req)\n\t_ = server.Accepted(req)\n\treturn server.Accepted(req), nil",
 			202,
 		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, statusForHandlerBody(t, tt.body))
+		})
+	}
+}
+
+// TestExtractSuccessStatusShadowedResult pins that a binding belongs to a
+// declaration, not to a name (issue 234): a same-named variable of a nested
+// block neither invalidates the outer one nor borrows its status, while a plain
+// assignment there still targets the outer one.
+func TestExtractSuccessStatusShadowedResult(t *testing.T) {
+	const branch = "\tres := server.Created(req)\n\tif req.Dry {\n\t\t%s\n\t}\n\treturn res, nil"
+	tests := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"short_decl", fmt.Sprintf(branch, "res := server.Result[Resp]{}\n\t\t_ = res"), 201},
+		{"var_decl", fmt.Sprintf(branch, "var res server.Result[Resp]\n\t\t_ = res"), 201},
+		{"multi_value_decl", fmt.Sprintf(branch, "res, err := build(req)\n\t\t_, _ = res, err"), 201},
+		{"write_to_shadow", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tres.Status = 202\n\t\t_ = res"), 201},
+		{"reassigned_shadow", fmt.Sprintf(branch, "res := server.Accepted(req)\n\t\tres = server.Accepted(req)\n\t\t_ = res"), 201},
+		{"if_initializer", "\tres := server.Created(req)\n\tif res := check(req); res != nil {\n\t\tlog(res)\n\t}\n\treturn res, nil", 201},
+		{"write_before_shadow", fmt.Sprintf(branch, "res.Status = 202\n\t\tres := server.Accepted(req)\n\t\t_ = res"), 0},
+		{"assignment_not_shadow", fmt.Sprintf(branch, "res = server.Accepted(req)"), 0},
+		{"assignment_in_a_multi_value_decl", "\tres := server.Created(req)\n\tres, err := build(req)\n\treturn res, err", 0},
+		{"returned_shadow_is_not_the_outer", "\tres := server.Created(req)\n\t_ = res\n\t{\n\t\tres := build(req)\n\t\treturn res, nil\n\t}", 0},
+		{"returned_address_of_shadow", "\tres := server.Created(req)\n\t_ = res\n\t{\n\t\tres := build(req)\n\t\treturn &res, nil\n\t}", 0},
+		{"package_variable", "\tcached = server.Created(req)\n\treturn cached, nil", 201},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -551,6 +585,8 @@ func handle(req Req, ctx server.HandlerContext) (res server.Result[Resp], apiErr
 			"\tres = server.Created(req)\n\tif req.Name == \"\" {\n\t\tres = server.Accepted(req)\n\t}\n\treturn",
 			0,
 		},
+		{"declared_beside_another", "\tres, n := server.Created(req), 1\n\t_ = n\n\treturn", 0},
+		{"shadowed", "\tres = server.Created(req)\n\tif req.Dry {\n\t\tres := server.Accepted(req)\n\t\t_ = res\n\t}\n\treturn", 201},
 		{"other_identifier_bound", "\tout := server.Created(req)\n\t_ = out\n\treturn", 0},
 	}
 	for _, tt := range tests {

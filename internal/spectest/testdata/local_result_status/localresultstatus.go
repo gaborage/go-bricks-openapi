@@ -42,6 +42,7 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 	server.POST(hr, r, "/literal-status-write", m.literalStatusWrite, server.WithTags("shapes"))
 	server.POST(hr, r, "/ambiguous", m.ambiguous, server.WithTags("shapes"))
 	server.POST(hr, r, "/conditional-status", m.conditionalStatus, server.WithTags("shapes"))
+	server.POST(hr, r, "/shadowed", m.shadowed, server.WithTags("shapes"))
 	server.POST(hr, r, "/literal", m.literal, server.WithTags("shapes"))
 	server.POST(hr, r, "/literal-meta", m.literalMeta, server.WithTags("shapes"))
 	server.POST(hr, r, "/named-bare", m.namedBare, server.WithTags("shapes"))
@@ -102,6 +103,17 @@ func (m *Module) conditionalStatus(req ItemReq, ctx server.HandlerContext) (serv
 	res := server.Accepted(toResponse(req))
 	if req.Name == "" {
 		res.Status = http.StatusCreated
+	}
+	return res, nil
+}
+
+// shadowed declares another res in a nested block, which leaves the returned one
+// alone -> 201.
+func (m *Module) shadowed(req ItemReq, ctx server.HandlerContext) (server.Result[ItemResponse], server.IAPIError) {
+	res := server.Created(toResponse(req))
+	if req.Name == "" {
+		res := server.Result[ItemResponse]{}
+		_ = res
 	}
 	return res, nil
 }
