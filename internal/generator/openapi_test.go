@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -3749,6 +3751,82 @@ func TestJOSEErrorCatalog(t *testing.T) {
 	assert.Contains(t, spec, "application/jose", "post-trust errors are sealed")
 }
 
+// TestBuildResponsesJOSEErrorMediaTypes pins which media types each error of a
+// JOSE route carries (issue 201): what go-bricks answers before inbound verify
+// is a plaintext JOSEErrorEnvelope, and what the binder, the validator or the
+// handler answers after it is a sealed ErrorResponse.
+func TestBuildResponsesJOSEErrorMediaTypes(t *testing.T) {
+	jose := &models.TypeInfo{Name: "T", JOSE: true}
+	plain := &models.TypeInfo{Name: "T"}
+	sealedNote := "decrypts to the ErrorResponse schema"
+	tests := []struct {
+		name  string
+		route models.Route
+		want  map[string][]string
+	}{
+		{"baseline", models.Route{Request: jose, Response: jose}, map[string][]string{
+			"400": {mediaJSON, mediaJOSE}, "401": {mediaJSON}, "413": {mediaJSON}, "415": {mediaJSON}, "500": {mediaJSON, mediaJOSE},
+		}},
+		{"handler statuses", models.Route{Request: jose, Response: jose, ErrorStatuses: []int{400, 401, 404, 404, 413, 500}}, map[string][]string{
+			"400": {mediaJSON, mediaJOSE}, "401": {mediaJSON, mediaJOSE}, "404": {mediaJOSE}, "413": {mediaJSON, mediaJOSE},
+			"415": {mediaJSON}, "500": {mediaJSON, mediaJOSE},
+		}},
+		{"not a JOSE route", models.Route{Request: plain, Response: plain, ErrorStatuses: []int{401, 404}}, map[string][]string{
+			"400": {mediaJSON}, "401": {mediaJSON}, "404": {mediaJSON}, "500": {mediaJSON},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := New(defaultTitle, "1.0.0", defaultDescription).buildResponses(&tt.route)
+			delete(got, "200")
+			require.Len(t, got, len(tt.want))
+			for code, media := range tt.want {
+				require.Contains(t, got, code)
+				content := got[code].Content
+				assert.ElementsMatch(t, media, slices.Collect(maps.Keys(content)), code)
+				wantNotes := 0
+				if slices.Contains(media, mediaJOSE) {
+					wantNotes = 1
+					assert.Equal(t, joseTokenSchema(), content[mediaJOSE].Schema, code)
+				}
+				assert.Equal(t, wantNotes, strings.Count(got[code].Description, sealedNote), code)
+			}
+		})
+	}
+}
+
+// TestBuildResponsesJOSEResultWithMeta pins that a sealed ResultWithMeta[T] is
+// described as the {data, meta} envelope go-bricks seals, and that every other
+// JOSE success still names its bare plaintext (issue 145).
+func TestBuildResponsesJOSEResultWithMeta(t *testing.T) {
+	named := models.TypeInfo{Name: "Token", JOSE: true}
+	undocumented := models.TypeInfo{JOSE: true, Resolution: &models.TypeShape{}}
+	tests := []struct {
+		name     string
+		response models.TypeInfo
+		wrapper  models.ResultWrapper
+		want     string
+	}{
+		{"result with meta", named, models.ResultWrapperResultWithMeta, joseEnvelopeDescription("Token")},
+		{"result", named, models.ResultWrapperResult, joseDescription("Token")},
+		{"bare payload", named, models.ResultWrapperNone, joseDescription("Token")},
+		{"undocumented data", undocumented, models.ResultWrapperResultWithMeta, joseEnvelopeDescription("")},
+		{"data type named SuccessResponse", models.TypeInfo{Name: schemaSuccessResponse, JOSE: true}, models.ResultWrapperResultWithMeta, joseEnvelopeDescription(schemaSuccessResponse)},
+		{"untyped data", models.TypeInfo{JOSE: true}, models.ResultWrapperResultWithMeta, joseDescription(schemaSuccessResponse)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := New(defaultTitle, "1.0.0", defaultDescription).buildResponses(&models.Route{Response: &tt.response, ResultWrapper: tt.wrapper})
+			assert.Equal(t, tt.want, got["200"].Description)
+		})
+	}
+	envelope := joseEnvelopeDescription("Token")
+	assert.Contains(t, envelope, "is a {data, meta} envelope")
+	assert.Contains(t, envelope, "data conforms to the Token schema")
+	assert.Contains(t, envelope, refPath("Token"))
+	assert.Contains(t, joseEnvelopeDescription(""), "which is not documented")
+}
+
 // TestBuildResponsesBodyTooLarge pins which routes document a 413 and in which
 // envelope: one with a request body and every JOSE route, in the standard
 // envelope, or on a raw or JOSE route in that or its own, both of which the
@@ -4362,7 +4440,7 @@ func TestBuildResponsesDeclaredErrorStatusesDedupe(t *testing.T) {
 
 // TestBuildResponsesDeclaredErrorStatusesJOSE verifies the declared set unions
 // with the JOSE pre-trust catalog: 401/415 keep their JOSE descriptions and a
-// declared 403 joins them against the JOSE envelope.
+// declared 403 joins them sealed.
 func TestBuildResponsesDeclaredErrorStatusesJOSE(t *testing.T) {
 	gen := New(defaultTitle, "1.0.0", defaultDescription)
 	resps := gen.buildResponses(&models.Route{
@@ -4375,9 +4453,9 @@ func TestBuildResponsesDeclaredErrorStatusesJOSE(t *testing.T) {
 	assert.Contains(t, resps["401"].Description, "JOSE decrypt/verify failure", "the JOSE 401 must not be rewritten")
 	assert.Contains(t, resps["415"].Description, "plaintext request on a JOSE route", "the JOSE 415 must not be rewritten")
 	require.Contains(t, resps, "403")
-	assert.Equal(t, "Forbidden", resps["403"].Description)
-	assert.Equal(t, refPath("JOSEErrorEnvelope"), resps["403"].Content[mediaJSON].Schema.Ref,
-		"a declared error on a JOSE route uses the JOSE envelope")
+	assert.Contains(t, resps["403"].Description, "Forbidden")
+	assert.NotContains(t, resps["403"].Content, mediaJSON, "the handler runs after inbound verify, so its error is sealed")
+	assert.Contains(t, resps["403"].Content, mediaJOSE)
 }
 
 // TestBuildResponsesDeclaredErrorStatusClashesWithSuccess verifies the success
