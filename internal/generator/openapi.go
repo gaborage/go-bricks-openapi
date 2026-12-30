@@ -754,7 +754,7 @@ func joseEnvelopeDescription(plaintextSchema string) string {
 // envelope already, so only a typed or undocumented one is described inside it.
 func (g *OpenAPIGenerator) joseSuccessDescription(route *models.Route) string {
 	plaintext := g.successPlaintextSchema(route)
-	if route.ResultWrapper == models.ResultWrapperResultWithMeta && plaintext != schemaSuccessResponse {
+	if route.ResultWrapper == models.ResultWrapperResultWithMeta && !untypedPayload(route.Response) {
 		return joseEnvelopeDescription(plaintext)
 	}
 	return joseDescription(plaintext)
@@ -1063,13 +1063,20 @@ func (g *OpenAPIGenerator) successDescription(route *models.Route, code string, 
 func (g *OpenAPIGenerator) successPlaintextSchema(route *models.Route) string {
 	resp := route.Response
 	switch {
-	case resp != nil && resp.Name != "":
-		return schemaName(resp)
-	case resp != nil && resp.Resolution != nil:
-		return ""
-	default:
+	case untypedPayload(resp):
 		return schemaSuccessResponse
+	case resp.Name != "":
+		return schemaName(resp)
+	default:
+		return ""
 	}
+}
+
+// untypedPayload reports whether resp carries no type to document. It reads
+// resp rather than a schema name, which a project's own SuccessResponse type
+// can share with the generic fallback.
+func untypedPayload(resp *models.TypeInfo) bool {
+	return resp == nil || (resp.Name == "" && resp.Resolution == nil)
 }
 
 // successEnvelopeSchema builds the inline {data, meta} success envelope. data is
@@ -1362,7 +1369,7 @@ func (g *OpenAPIGenerator) createStandardSchemas(routes []models.Route) map[stri
 		if g.answersBodyTooLarge(r) {
 			used[schemaErrorResponse] = true
 		}
-		if r.Response != nil && r.Response.JOSE && g.successPlaintextSchema(r) == schemaSuccessResponse {
+		if r.Response != nil && r.Response.JOSE && untypedPayload(r.Response) {
 			used[schemaSuccessResponse] = true
 		}
 	}

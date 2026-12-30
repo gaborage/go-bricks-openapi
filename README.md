@@ -171,9 +171,11 @@ Every operation keeps its unconditional `400`/`500` responses (plus `413` when i
 has a request body, and `401`/`413`/`415` on JOSE routes); a declared code that is already present is deduplicated
 silently.
 
-On a JOSE route, an error raised before the request is decrypted and verified is
-a plaintext `{code, message}` body (`JOSEErrorEnvelope`), and one raised after it
-(validation, or the handler) is sealed. So `400` and `500` list both
+On a JOSE route, an error the JOSE layer raises before the request is decrypted
+and verified is a plaintext `{code, message}` body (`JOSEErrorEnvelope`), and one
+raised after it (validation, or the handler) is sealed. A `413` can also be a
+plaintext `ErrorResponse`, when the server's own body limit refuses the request
+before it reaches the route. So `400` and `500` list both
 `application/json` and `application/jose`, and the description of a sealed error
 names `ErrorResponse` as its plaintext. A sealed success's description names its
 plaintext too: the payload itself, or for `server.ResultWithMeta[T]` the

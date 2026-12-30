@@ -3811,6 +3811,7 @@ func TestBuildResponsesJOSEResultWithMeta(t *testing.T) {
 		{"result", named, models.ResultWrapperResult, joseDescription("Token")},
 		{"bare payload", named, models.ResultWrapperNone, joseDescription("Token")},
 		{"undocumented data", undocumented, models.ResultWrapperResultWithMeta, joseEnvelopeDescription("")},
+		{"data type named SuccessResponse", models.TypeInfo{Name: schemaSuccessResponse, JOSE: true}, models.ResultWrapperResultWithMeta, joseEnvelopeDescription(schemaSuccessResponse)},
 		{"untyped data", models.TypeInfo{JOSE: true}, models.ResultWrapperResultWithMeta, joseDescription(schemaSuccessResponse)},
 	}
 	for _, tt := range tests {
