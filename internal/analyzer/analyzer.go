@@ -3553,6 +3553,7 @@ func (c *bindingCollector) recordStatusWrite(lhs *ast.SelectorExpr, rhs ast.Expr
 // binding of each variable it targets. A target a nested block declares is
 // another variable, with no binding to invalidate.
 func (c *bindingCollector) markAmbiguous(n ast.Node) {
+	c.markAliased(n)
 	if _, ok := c.accepted[n]; ok {
 		return
 	}
@@ -3561,6 +3562,58 @@ func (c *bindingCollector) markAmbiguous(n ast.Node) {
 			binding.ambiguous = true
 		}
 	}
+}
+
+// markAliased invalidates the binding of each variable n gives another name to
+// by reference: its address (`p := &res`), or a pointer binding's value
+// (`p := res`). A write through the alias changes the result and is not tracked.
+func (c *bindingCollector) markAliased(n ast.Node) {
+	for _, value := range assignedValues(n) {
+		value = ast.Unparen(value)
+		addr, isAddr := value.(*ast.UnaryExpr)
+		isAddr = isAddr && addr.Op == token.AND
+		if isAddr {
+			value = ast.Unparen(addr.X)
+		}
+		id, ok := value.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if binding, ok := c.bindings[c.declAt(id, id.Pos())]; ok && (isAddr || binding.pointer) {
+			binding.ambiguous = true
+		}
+	}
+}
+
+// assignedValues returns the expressions a node assigns to a variable, one per
+// left-hand side; a value assigned to the blank identifier is not one.
+func assignedValues(n ast.Node) []ast.Expr {
+	switch s := n.(type) {
+	case *ast.AssignStmt:
+		return namedValues(s.Lhs, s.Rhs)
+	case *ast.ValueSpec:
+		lhs := make([]ast.Expr, len(s.Names))
+		for i, name := range s.Names {
+			lhs[i] = name
+		}
+		return namedValues(lhs, s.Values)
+	}
+	return nil
+}
+
+// namedValues returns the values of a one-to-one assignment whose target is not
+// the blank identifier.
+func namedValues(lhs, rhs []ast.Expr) []ast.Expr {
+	if len(lhs) != len(rhs) {
+		return nil
+	}
+	var values []ast.Expr
+	for i, target := range lhs {
+		if id, ok := target.(*ast.Ident); !ok || id.Name != "_" {
+			values = append(values, rhs[i])
+		}
+	}
+	return values
 }
 
 // assignmentTargets returns the identifiers a node assigns to, counting
