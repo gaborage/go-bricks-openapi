@@ -15,19 +15,17 @@ concurrency:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (ubuntu-latest)
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
 
-      - name: Set up Go
+      - &setup-go
+        name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version: '1.27'
@@ -35,60 +33,20 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
 
-      - name: Download dependencies
+      - &download-deps
+        name: Download dependencies
         run: go mod download
 
-      - name: Run tests (Unix)
-        if: matrix.os != 'windows-latest'
+      - name: Run tests
         run: |
           set -euo pipefail
-          # Test each package individually to avoid coverage-profile conflicts;
-          # the `models` package is test-free (structs and trivial accessors).
+          # The `models` package is test-free (structs and trivial accessors).
           packages=$(go list ./... | grep -vE '/models$')
-          if [ -n "$packages" ]; then
-            for pkg in $packages; do
-              echo "Testing package: $pkg"
-              go test -race "$pkg"
-            done
-            # Generate the combined coverage profile for SonarCloud (Ubuntu only).
-            # A hard failure here is intentional — silent absence of coverage is
-            # exactly the kind of gap that hides regressions.
-            if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-              echo "Generating coverage report for SonarCloud"
-              go test -race -coverprofile=coverage.out -covermode=atomic $packages
-            fi
-          else
-            echo "No packages found to test"
-            exit 1
-          fi
+          # One run for every package, so go test compiles and runs them in
+          # parallel. It also writes the coverage profile SonarCloud needs.
+          go test -race -coverprofile=coverage.out -covermode=atomic $packages
 
-      - name: Run tests (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: powershell
-        run: |
-          $packages = go list ./...
-
-          if (-not $packages) {
-            Write-Host "No packages found to test"
-            exit 1
-          }
-
-          $failed = $false
-          foreach ($pkg in $packages) {
-            Write-Host "Testing package: $pkg"
-            go test -race $pkg
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "Test failure in $pkg" -ForegroundColor Red
-              $failed = $true
-            }
-          }
-
-          if ($failed) {
-            exit 1
-          }
-
-      - name: Upload coverage artifact for SonarCloud (Ubuntu only)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Upload coverage artifact for SonarCloud
         uses: actions/upload-artifact@v7
         with:
           name: coverage-report
@@ -98,6 +56,22 @@ jobs:
           # produced by the step above; fail loudly here if it ever goes missing
           # rather than as an opaque download-artifact error in the sonar job.
           if-no-files-found: error
+
+  # A job of its own, not a matrix leg of `test`: SonarCloud needs only the
+  # Ubuntu coverage profile, and would otherwise wait for the slower Windows run.
+  test-windows:
+    name: Test (windows-latest)
+    permissions:
+      contents: read
+    runs-on: windows-latest
+
+    steps:
+      - *checkout
+      - *setup-go
+      - *download-deps
+
+      - name: Run tests
+        run: go test -race ./...
 
   build:
     name: Build & Validate (${{ matrix.os }})
