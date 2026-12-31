@@ -441,61 +441,6 @@ func containsSubstring(str, substr string) bool {
 
 // Additional comprehensive test coverage
 
-// TestExtractCommentDescription tests comment extraction functionality
-func TestExtractCommentDescription(t *testing.T) {
-	analyzer := New("test")
-
-	tests := []struct {
-		name     string
-		comments []string
-		expected string
-	}{
-		{
-			name:     "single line comment",
-			comments: []string{"// This is a test comment"},
-			expected: "This is a test comment",
-		},
-		{
-			name:     "multiple line comments",
-			comments: []string{"// First line", "// Second line"},
-			expected: "First line Second line",
-		},
-		{
-			name:     "mixed comment styles",
-			comments: []string{"/* Block comment */", "// Line comment"},
-			expected: "Block comment Line comment",
-		},
-		{
-			name:     "empty comments",
-			comments: []string{"//", "/* */"},
-			expected: "",
-		},
-		{
-			name:     "nil comment group",
-			comments: nil,
-			expected: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var commentGroup *ast.CommentGroup
-			if tt.comments != nil {
-				comments := make([]*ast.Comment, 0, len(tt.comments))
-				for _, text := range tt.comments {
-					comments = append(comments, &ast.Comment{Text: text})
-				}
-				commentGroup = &ast.CommentGroup{List: comments}
-			}
-
-			result := analyzer.extractCommentDescription(commentGroup)
-			if result != tt.expected {
-				t.Errorf(expectedGotFormat, tt.expected, result)
-			}
-		})
-	}
-}
-
 // TestExtractStringFromExpr tests string extraction from expressions
 func TestExtractStringFromExpr(t *testing.T) {
 	analyzer := New("test")
@@ -532,13 +477,11 @@ func TestExtractStringFromExpr(t *testing.T) {
 	}
 }
 
-// TestExtractPathFromArg tests path extraction from AST arguments
-func TestExtractPathFromArg(t *testing.T) {
-	analyzer := New("test")
-
-	// Set up some test constants
-	analyzer.constants["testRoute"] = "/api/test"
-	analyzer.constants["userRoute"] = "/users/:id"
+// TestResolvePathExpr tests path resolution against package-level constants
+func TestResolvePathExpr(t *testing.T) {
+	constants := map[string]string{
+		"testRoute": "/api/test",
+	}
 
 	tests := []struct {
 		name     string
@@ -601,97 +544,9 @@ func TestExtractPathFromArg(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, ok := analyzer.extractPathFromArg(tt.arg)
+			result, ok := resolvePathExpr(tt.arg, nil, constants)
 			assert.Equal(t, tt.expectOK, ok, "resolved")
 			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
-// TestIsModuleDepsField tests module dependency field detection
-func TestIsModuleDepsField(t *testing.T) {
-	analyzer := New("test")
-
-	tests := []struct {
-		name     string
-		field    *ast.Field
-		expected bool
-	}{
-		{
-			name: "valid ModuleDeps field",
-			field: &ast.Field{
-				Type: &ast.StarExpr{
-					X: &ast.SelectorExpr{
-						X:   &ast.Ident{Name: "app"},
-						Sel: &ast.Ident{Name: "ModuleDeps"},
-					},
-				},
-			},
-			expected: true,
-		},
-		{
-			name: "wrong package",
-			field: &ast.Field{
-				Type: &ast.StarExpr{
-					X: &ast.SelectorExpr{
-						X:   &ast.Ident{Name: "other"},
-						Sel: &ast.Ident{Name: "ModuleDeps"},
-					},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "wrong type name",
-			field: &ast.Field{
-				Type: &ast.StarExpr{
-					X: &ast.SelectorExpr{
-						X:   &ast.Ident{Name: "app"},
-						Sel: &ast.Ident{Name: "Other"},
-					},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "not a pointer",
-			field: &ast.Field{
-				Type: &ast.SelectorExpr{
-					X:   &ast.Ident{Name: "app"},
-					Sel: &ast.Ident{Name: "ModuleDeps"},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "not a selector expression",
-			field: &ast.Field{
-				Type: &ast.StarExpr{
-					X: &ast.Ident{Name: "ModuleDeps"},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "invalid selector X",
-			field: &ast.Field{
-				Type: &ast.StarExpr{
-					X: &ast.SelectorExpr{
-						X:   &ast.BasicLit{Kind: token.STRING, Value: "invalid"},
-						Sel: &ast.Ident{Name: "ModuleDeps"},
-					},
-				},
-			},
-			expected: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := analyzer.isModuleDepsField(tt.field)
-			if result != tt.expected {
-				t.Errorf("Expected %v, got %v", tt.expected, result)
-			}
 		})
 	}
 }
@@ -1061,6 +916,14 @@ func (m *Module) Shutdown() error { return nil }`)
 	}
 }
 
+// routesInFuncBody walks body with only the default "server" alias and no
+// handler or helper context.
+func routesInFuncBody(a *ProjectAnalyzer, body *ast.BlockStmt) []models.Route {
+	return a.extractRoutesFromFuncBodyWithAliases(body, &walkSetup{
+		serverAliases: map[string]struct{}{frameworkPkgServer: {}},
+	})
+}
+
 // TestExtractRoutesFromFuncBodyEdgeCases tests edge cases for route extraction
 // from a function body (invalid calls, wrong package, bad arg counts).
 func TestExtractRoutesFromFuncBodyEdgeCases(t *testing.T) {
@@ -1115,7 +978,7 @@ func test() { server.INVALID("/path", handler) }`,
 			var routes []models.Route
 			for _, decl := range astFile.Decls {
 				if funcDecl, ok := decl.(*ast.FuncDecl); ok {
-					routes = append(routes, analyzer.extractRoutesFromFuncBody(funcDecl.Body)...)
+					routes = append(routes, routesInFuncBody(analyzer, funcDecl.Body)...)
 				}
 			}
 
@@ -1782,7 +1645,7 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 			var routes []models.Route
 			for _, decl := range astFile.Decls {
 				if funcDecl, ok := decl.(*ast.FuncDecl); ok {
-					routes = append(routes, analyzer.extractRoutesFromFuncBody(funcDecl.Body)...)
+					routes = append(routes, routesInFuncBody(analyzer, funcDecl.Body)...)
 				}
 			}
 

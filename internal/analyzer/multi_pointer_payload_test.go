@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	mpAddress      = "Address"
-	mpDoubleInt64  = "**int64"
-	mpResultDouble = "server.Result[**int64]"
+	mpAddress     = "Address"
+	mpDoubleInt64 = "**int64"
 )
 
 // multiPointerPayloadRows are the payload rows of #120 beyond payloadRows'

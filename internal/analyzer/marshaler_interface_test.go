@@ -16,9 +16,8 @@ import (
 
 // Type names the interface Marshaler tests (#179) repeat.
 const (
-	ifJM    = "JM"
-	ifNJM   = "NJM"
-	ifIface = "Iface"
+	ifJM  = "JM"
+	ifNJM = "NJM"
 )
 
 // ifDecls declares in-module interfaces with and without marshal methods, and

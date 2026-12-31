@@ -2,7 +2,7 @@
 // source form of their path literal — one raw (backtick), one interpreted
 // (double-quoted). Both forms are legal Go and identical at runtime, so the
 // analyzer must resolve both to a path key rather than silently dropping the
-// raw-literal route (extractPathFromArg previously trimmed only `"`, a no-op
+// raw-literal route (the analyzer previously trimmed only `"`, a no-op
 // on a raw literal, which made the route unresolvable and caused the caller
 // to drop it from the emitted spec without any warning).
 package rawroutepath

@@ -690,26 +690,6 @@ func (a *ProjectAnalyzer) isMethodOnStruct(recv *ast.FieldList, structName strin
 	return false
 }
 
-// isModuleDepsField checks if a field is of type *app.ModuleDeps
-func (a *ProjectAnalyzer) isModuleDepsField(field *ast.Field) bool {
-	starExpr, ok := field.Type.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-
-	selExpr, ok := starExpr.X.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-
-	pkgIdent, ok := selExpr.X.(*ast.Ident)
-	if !ok {
-		return false
-	}
-
-	return pkgIdent.Name == frameworkPkgApp && selExpr.Sel.Name == frameworkTypeModuleDeps
-}
-
 // extractRoutesFromPackage extracts route registrations for the module across
 // the entire package. moduleName is stamped onto each route at build time (a
 // per-route server.WithModule option overrides it).
@@ -783,14 +763,6 @@ func (a *ProjectAnalyzer) collectRoutesFromFile(astFile *ast.File, filePath, str
 	}
 
 	return routes
-}
-
-// extractRoutesFromFuncBody extracts route registrations from a function body
-// using only the default "server" alias and no handler/helper context.
-func (a *ProjectAnalyzer) extractRoutesFromFuncBody(body *ast.BlockStmt) []models.Route {
-	return a.extractRoutesFromFuncBodyWithAliases(body, &walkSetup{
-		serverAliases: map[string]struct{}{frameworkPkgServer: {}},
-	})
 }
 
 // walkSetup is the per-method context for walking a RegisterRoutes body,
@@ -2068,26 +2040,6 @@ func (a *ProjectAnalyzer) extractStringLiterals(args []ast.Expr) []string {
 	return results
 }
 
-// extractCommentDescription extracts description from comment group
-func (a *ProjectAnalyzer) extractCommentDescription(commentGroup *ast.CommentGroup) string {
-	if commentGroup == nil {
-		return ""
-	}
-
-	var lines []string
-	for _, comment := range commentGroup.List {
-		text := strings.TrimPrefix(comment.Text, "//")
-		text = strings.TrimPrefix(text, "/*")
-		text = strings.TrimSuffix(text, "*/")
-		text = strings.TrimSpace(text)
-		if text != "" {
-			lines = append(lines, text)
-		}
-	}
-
-	return strings.Join(lines, " ")
-}
-
 // unresolvedRoutePathWarning is the shared diagnostic for an Unresolved route:
 // a registration the walk found but whose path expression it could not reduce
 // to a string. The verb is the registration form ("server.GET", "r.Add").
@@ -2186,14 +2138,6 @@ func (a *ProjectAnalyzer) addUnresolvedRoute(pos token.Pos, form, reason string)
 		Col:    p.Column,
 		Reason: reason,
 	})
-}
-
-// extractPathFromArg resolves a route path argument with no enclosing lexical
-// scope, i.e. against the module package's constants only. Callers inside a
-// walked function body use resolvePathExpr with the scope chain in effect and
-// the walked package's constants.
-func (a *ProjectAnalyzer) extractPathFromArg(arg ast.Expr) (string, bool) {
-	return resolvePathExpr(arg, nil, a.constants)
 }
 
 // resolvePathExpr resolves a route path expression to a string. It handles

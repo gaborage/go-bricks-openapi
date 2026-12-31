@@ -188,10 +188,9 @@ type OpenAPIInfo struct {
 
 // OpenAPISchema represents a schema definition
 type OpenAPISchema struct {
-	Type        string                      `yaml:"type"`
-	Properties  map[string]*OpenAPIProperty `yaml:"properties,omitempty"`
-	Required    []string                    `yaml:"required,omitempty"`
-	Description string                      `yaml:"description,omitempty"`
+	Type       string                      `yaml:"type"`
+	Properties map[string]*OpenAPIProperty `yaml:"properties,omitempty"`
+	Required   []string                    `yaml:"required,omitempty"`
 }
 
 // OpenAPIProperty represents a schema property
