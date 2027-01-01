@@ -57,10 +57,10 @@ jobs:
     needs: [verify]
     runs-on: ubuntu-latest
     # TRUST MODEL: GitHub runs this workflow from the *pushed tag's* tree, so a
-    # malicious tag could ship a modified release.yml — that threat is real. Today,
-    # the in-job annotated/ancestor/signature checks below are the *only* control on
-    # this publish path: no `v*` tag-protection ruleset exists. Such a ruleset is
-    # recommended but not currently configured (RELEASING.md §0).
+    # malicious tag could ship a modified release.yml — that threat is real. The
+    # `release-tags` ruleset limits who can push a `v*` tag; the in-job
+    # annotated/ancestor/signature checks below catch a mistaken tag, not a
+    # malicious one (RELEASING.md §0).
     permissions:
       contents: write        # GoReleaser creates the GitHub Release and uploads assets
       pull-requests: write   # the autorelease:pending label step edits the merged Release PR
