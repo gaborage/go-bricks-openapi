@@ -98,7 +98,7 @@ install: build ## Install the CLI tool locally
 demo: build ## Run demo generation on demo project (requires cloning demo repo)
 	./$(BINARY_NAME) doctor --project $(SPEC_FIXTURE)
 	@echo "To run demo generation:"
-	@echo "1. Clone demo project: git clone https://github.com/gaborage/go-bricks-demo-project.git"
+	@echo "1. Clone demo project: git clone https://github.com/gaborage/go-bricks-demo-project.git ../go-bricks-demo-project"
 	@echo "2. Generate spec: ./$(BINARY_NAME) generate --project ../go-bricks-demo-project --output demo-spec.yaml"
 
 validate-cli: build ## Validate CLI commands work correctly
