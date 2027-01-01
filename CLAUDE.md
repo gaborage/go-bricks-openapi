@@ -58,7 +58,7 @@ Token rules:
 - `make sec`'s green exit isn't evidence it ran: gosec silently scans 0 files and exits 0 when given Go import paths.
 - The `sec` target omits CI's scanned-file-count assertion — trust the CI `Security (gosec)` job, not a local `make sec`.
 - gosec walks the filesystem, so `./...` also enters nested modules such as gitignored agent worktrees under `.claude/worktrees`; `make sec` adds `-exclude-dir=.claude` for that (CI never has the directory).
-- `GOSEC_VERSION` (Makefile) and ci.yml's `go install …gosec@` are an untagged master pseudo-version, kept identical: every tagged gosec through v2.29.0 depends on `golang.org/x/tools` ≤ v0.49.0, which cannot read Go 1.27 export data (version 5) and fails typechecking. Swap both for the next tagged release.
+- `GOSEC_VERSION` (Makefile) and ci.yml's `go install …gosec@` are kept identical. Don't go back to v2.29.0 or older: those depend on `golang.org/x/tools` ≤ v0.49.0, which cannot read Go 1.27 export data (version 5) and fails typechecking.
 - Renovate (`renovate.json`) finds the Makefile tool pins and their `ci.yml` copies through the `# renovate:` comment directly above each one. Keep that comment next to its pin, or the pin silently stops updating. Actions pinned by commit need a trailing `# vX` comment naming a real release for the same reason. Fixture modules under `testdata/` are ignored on purpose.
 - `make validate-spec` (redocly) is deliberately excluded from `check` — it needs `npx` and network.
 - `make validate-spec` runs only on Ubuntu, against one fixture: `internal/spectest/testdata/nested_schema`.
@@ -129,11 +129,11 @@ Token rules:
 
 - `unused` is enabled even though `.golangci.yml` never names it: no `linters.default` key is set, so golangci-lint v2's `standard` set applies on top of the explicit `enable:` list.
 - `gocritic` runs with all five tag groups on (`diagnostic`, `experimental`, `opinionated`, `performance`, `style`), far stricter than its default.
-- `revive` does not run at `confidence: 0`, despite `.golangci.yml`. In golangci-lint v2.14.0, `getConfig` (`pkg/golinters/revive/revive.go`) treats a revive section equal to the zero value as unconfigured, and `.golangci.yml`'s only revive setting, `confidence: 0`, is the zero value; so it uses revive's `Default()` config (`config/config.go` in revive v1.17.0): its 23 default rules at `DefaultConfidence` 0.8, and failures below 0.8 are dropped. Even in a non-empty section, `normalizeConfig` raises a `confidence` of 0 to 0.8. A non-zero `confidence` alone makes the section non-empty, and revive then runs only the rules it lists, none here, unless it also sets `enable-default-rules` or `enable-all-rules`.
+- `revive` does not run at `confidence: 0`, despite `.golangci.yml`. In golangci-lint v2.16.0, `getConfig` (`pkg/golinters/revive/revive.go`) treats a revive section equal to the zero value as unconfigured, and `.golangci.yml`'s only revive setting, `confidence: 0`, is the zero value; so it uses revive's `Default()` config (`config/config.go` in revive v1.17.1): its 23 default rules at `DefaultConfidence` 0.8, and failures below 0.8 are dropped. Even in a non-empty section, `normalizeConfig` raises a `confidence` of 0 to 0.8. A non-zero `confidence` alone makes the section non-empty, and revive then runs only the rules it lists, none here, unless it also sets `enable-default-rules` or `enable-all-rules`.
 - `lll` is at 215, not the 120 default.
 - Test files are linted, but `gocyclo`, `gosec`, `goconst`, `dupl`, `errcheck`, and `govet` are excluded on `_test.go`.
 - The golangci-lint pin lives in two places that must move together: the `GOLANGCI_VERSION` variable in `Makefile`, and the `golangci-lint-action` `version:` key in `ci.yml`. Renovate moves both in one PR.
-- The pin is v2.14.0, the first release on `golang.org/x/tools` v0.50.0. Every earlier version (v2.12.2 through v2.13.2) fails `typecheck` on the standard library under Go 1.27.2 with "export data version 5 is greater than maximum supported version 4".
+- The pin is v2.16.0. Don't go below v2.14.0, the first release on `golang.org/x/tools` v0.50.0: earlier versions (v2.12.2 through v2.13.2) fail `typecheck` on the standard library under Go 1.27.2 with "export data version 5 is greater than maximum supported version 4".
 - A newer local golangci-lint can pass where the pinned one fails: PR #55 was clean under a local v2.13.2 while CI's pinned v2.12.2 flagged `goconst` (its occurrence counting differs and includes `_test.go` files) — the incident that motivated the guard below.
 - `make lint` and `make dev-deps` both resolve golangci-lint through the `GOLANGCI` Makefile variable, which lives under `GOBIN_DIR`: `go env GOBIN` when set, otherwise the first non-empty `GOPATH` entry plus `/bin`, the same rule `go install` uses (`dev-deps` installs there via `GOBIN`; both targets are Unix-only). A Homebrew install earlier on `PATH` can't shadow the pin, so no `PATH` prefix is needed. `lint` fails before running golangci-lint if the binary is missing, or if its `--version` output doesn't contain `version <N>` followed by a space (`<N>` is `GOLANGCI_VERSION` without its leading `v`); the error names `make dev-deps` and, on a mismatch, both versions.
 - `goconst` counts occurrences across the whole package including `_test.go` files (it only suppresses *findings* there), so moving a file into a package can push existing literals over the threshold with no new code — PR #58 hit 18 such findings from a pure relocation.
@@ -160,9 +160,9 @@ Token rules:
 - So in a commit message, give a reference line only to issues it closes, refer to any other issue or PR without the hash (`issue 116`, `PR 129`), and read a Release PR's body for `closes [#N]` before merging it.
 - `make release` requires `VERSION` on the command line (`make release VERSION=v0.3.0`); it rejects it from the environment.
 - `scripts/release.sh` hard-refuses anything but strict pre-1.0 `v0.MINOR.PATCH`.
-- `RELEASING.md` recommends a `v*` tag-protection ruleset — but no such ruleset currently exists.
-- The only repository ruleset targets `branch`, not `tag`.
-- Until that gap is closed, the in-job signature and ancestry checks in `release.yml` are the only control actually in place — don't assume otherwise.
+- Two rulesets are active: `main` (target `branch`) and `release-tags` (target `tag`, `refs/tags/v*`).
+- `release-tags` restricts creating, updating and deleting `v*` tags, so pushing or yanking a release tag needs an account on its bypass list.
+- The in-job signature and ancestry checks in `release.yml` still run from the pushed tag's own tree, so they catch mistakes, not a malicious tag pusher (`RELEASING.md` §0).
 
 ## Doc rot
 

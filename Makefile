@@ -7,9 +7,8 @@ VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev
 # Pinned scanner versions — identical to CI so the local release gate matches.
 # renovate: datasource=go depName=golang.org/x/vuln
 GOVULNCHECK_VERSION := v1.11.0
-# gosec is pinned to an untagged master pseudo-version: every tagged release
-# through v2.29.0 depends on golang.org/x/tools <= v0.49.0, which cannot read
-# Go 1.27 export data and fails typechecking. Swap for the next tagged release.
+# gosec v2.29.0 and older depend on golang.org/x/tools <= v0.49.0, which cannot
+# read Go 1.27 export data and fails typechecking: never go back to them.
 # renovate: datasource=go depName=github.com/securego/gosec/v2
 GOSEC_VERSION := v2.31.0
 
@@ -100,7 +99,7 @@ demo: build ## Run demo generation on demo project (requires cloning demo repo)
 	./$(BINARY_NAME) doctor --project $(SPEC_FIXTURE)
 	@echo "To run demo generation:"
 	@echo "1. Clone demo project: git clone https://github.com/gaborage/go-bricks-demo-project.git"
-	@echo "2. Generate spec: ./$(BINARY_NAME) generate --project ../go-bricks-demo-project/openapi-demo --output demo-spec.yaml"
+	@echo "2. Generate spec: ./$(BINARY_NAME) generate --project ../go-bricks-demo-project --output demo-spec.yaml"
 
 validate-cli: build ## Validate CLI commands work correctly
 	./$(BINARY_NAME) version

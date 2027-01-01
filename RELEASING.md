@@ -45,18 +45,17 @@ backward compatibility on the three surfaces above — not an automatic mileston
   single-commit PR — the common case here — the **commit** subject, not the PR title, is what
   release-please parses, so that subject must be Conventional Commit form. This repo is already
   squash-only.
-- **Tag protection (recommended — not currently configured)** — GitHub runs `release.yml` from
-  the **pushed tag's own tree**, so the in-job checks live inside a file the tag author controls;
-  that threat is real. Today, those in-job checks — annotated-tag, ancestor-of-`main`, and
-  SSH-signature verification against `main`'s `allowed_signers` — are the **only** control on the
-  publish path; no `v*` tag-protection ruleset exists (verified: `gh api
-  'repos/gaborage/go-bricks-openapi/rulesets?includes_parents=true'` returns one ruleset, target
-  `branch`, not `tag`). A `v*` tag-protection ruleset restricting tag creation is **recommended
-  but not currently configured**. It would **not** stop the maintainer or a credential acting as
-  them — GitHub exposes no separate tag-push permission, so anyone with repo write access can
-  already create `v*` tags. It **would** stop a non-human `contents: write` principal — e.g. a
-  subverted third-party action inside `release-please.yml`, which runs on every push to `main` —
-  from creating one directly. Independent of all of the above: a `v*` tag alone, with no workflow
+- **Tag protection** — the `release-tags` ruleset (target `tag`, `refs/tags/v*`) is active and
+  restricts creating, updating and deleting `v*` tags (verified: `gh api
+  repos/gaborage/go-bricks-openapi/rulesets`), so pushing a release tag (§2) and deleting one
+  (§5) both need an account on its bypass list; write access alone is not enough. It matters
+  because GitHub runs `release.yml` from the **pushed tag's own tree**, so the in-job checks —
+  annotated-tag, ancestor-of-`main`, and SSH-signature verification against `main`'s
+  `allowed_signers` — live inside a file the tag author controls. The ruleset stops a non-human
+  `contents: write` principal that is not on the bypass list — e.g. a subverted third-party
+  action inside `release-please.yml`, which runs on every push to `main` — from creating a tag
+  directly. It does **not** stop a maintainer who can bypass it, or a credential acting as them.
+  Independent of all of the above: a `v*` tag alone, with no workflow
   run at all, already publishes runnable source to `proxy.golang.org` and every `go
   install`/`go get` consumer, immutably. This repo already demonstrated the mechanism: `v0.1.0` —
   an annotated but **unsigned** tag — published six assets, because `release.yml` in that tag's
@@ -68,7 +67,7 @@ backward compatibility on the three surfaces above — not an automatic mileston
   `main`. These in-job annotated/ancestor/signature checks bind a **cooperative** tagger — they
   catch maintainer error (a lightweight tag, an unsigned tag, a tag pointing off `main`) but not a
   malicious tag pusher, because they live in the file the tag author controls. `allowed_signers`
-  on `main` is not independently locked down: the repo's one ruleset has a `RepositoryRole` bypass
+  on `main` is not independently locked down: the `main` ruleset has a `RepositoryRole` bypass
   actor at `bypass_mode: "always"`, there is **no CODEOWNERS** file, and PR #20 merged with zero
   reviews against a rule that otherwise requires one approval. Whoever holds admin can edit
   `allowed_signers` on `main` without review.
@@ -77,8 +76,8 @@ backward compatibility on the three surfaces above — not an automatic mileston
   `before: hooks: [go mod tidy]` and builds `./cmd/go-bricks-openapi` from the tag's own source,
   inside the job holding `contents`/`pull-requests`/`id-token`/`attestations: write`. No GitHub
   Environment gates those secrets (`gh api repos/gaborage/go-bricks-openapi/environments` →
-  `total_count: 0`). A `v*` ruleset and a pinned workflow file close the "modified `release.yml`"
-  door; they do not close this one.
+  `total_count: 0`). The `v*` ruleset narrows who can push a tag with a modified
+  `release.yml`; it does not close this door for anyone who can bypass it.
 - **Local SSH signing** — `make release` signs the tag (`git tag -s`). Configure
   `git config gpg.format ssh` + `user.signingkey` with the key listed in
   `.github/allowed_signers` (1Password or `ssh-agent`).
