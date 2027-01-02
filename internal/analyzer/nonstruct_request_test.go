@@ -13,7 +13,7 @@ import (
 	"github.com/gaborage/go-bricks-openapi/internal/models"
 )
 
-// nonStructRequestModSrc is a module whose one route, POST /items, takes the
+// nonStructRequestModSrc is a module whose one route, POST /items/:id, takes the
 // request parameter list PARAMS and returns RESULT. Every request type the
 // non-struct table names is declared or imported here: struct controls (a
 // body struct, a params-only struct, an empty struct and a JOSE struct), a
@@ -62,7 +62,7 @@ var (
 )
 
 func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
-	server.POST(hr, r, "/items", m.create)
+	server.POST(hr, r, "/items/:id", m.create)
 }
 
 func (m *Module) create(PARAMS) (RESULT, server.IAPIError) {
@@ -70,7 +70,7 @@ func (m *Module) create(PARAMS) (RESULT, server.IAPIError) {
 }
 `
 
-const nonStructRequestRouteKey = "POST /items"
+const nonStructRequestRouteKey = "POST /items/{id}"
 
 // nonStructRequestTypes is one request type per non-struct family the analyzer
 // must warn about: builtins (one behind a pointer), the empty interface under

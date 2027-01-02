@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -278,6 +279,18 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 `
 }
 
+// namePathParams gives the two routes of bindModule's source a path parameter
+// for each param tag, so that none is unrouted (warnUnroutedPathParams).
+func namePathParams(src string) string {
+	var params strings.Builder
+	for _, m := range paramTagRe.FindAllStringSubmatch(src, -1) {
+		params.WriteString("/:" + m[1])
+	}
+	return strings.NewReplacer(`"/a"`, `"/a`+params.String()+`"`, `"/b"`, `"/b`+params.String()+`"`).Replace(src)
+}
+
+var paramTagRe = regexp.MustCompile("`param:\"([^\"]+)\"")
+
 // analyzeBindRows analyzes a project whose Req holds rows plus extra field
 // lines, and returns its warnings.
 func analyzeBindRows(t *testing.T, rows []bindRow, extra string) []string {
@@ -290,7 +303,7 @@ func analyzeBindRows(t *testing.T, rows []bindRow, extra string) []string {
 	a, _ := analyzeProjectRoutes(t, map[string]string{
 		"go.mod":        resolveGoMod,
 		"mod/types.go":  bindDecls,
-		"mod/module.go": bindModule(fields.String()),
+		"mod/module.go": namePathParams(bindModule(fields.String())),
 	})
 	return a.Warnings()
 }
@@ -763,4 +776,35 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 			assert.Contains(t, a.Warnings()[0], "which go-bricks cannot bind ("+reasonStruct+")")
 		})
 	}
+}
+
+// TestUnroutedPathParamWarns pins the warning for a path parameter the route's
+// path does not name: once per route, and never for a route that names it, a
+// group prefix included.
+func TestUnroutedPathParamWarns(t *testing.T) {
+	src := bindModule("\tID int `param:\"id\"`\n\tQ string `query:\"q\"`\n")
+	src = strings.NewReplacer(`"/a"`, `"/a/:userId"`, `server.GET(hr, r, "/b"`, `server.GET(hr, r.Group("/u/:id"), "/b"`).Replace(src)
+	a, _ := analyzeProjectRoutes(t, map[string]string{
+		"go.mod":        resolveGoMod,
+		"mod/types.go":  bindDecls,
+		"mod/module.go": src,
+	})
+	ws := a.Warnings()
+	require.Len(t, ws, 1)
+	assert.Regexp(t, `^route GET /a/:userId at \S+ has no path parameter "id", which field ID of its request is tagged with`, ws[0])
+}
+
+// TestWildcardPathParamWarns pins the wording for param:"*": go-bricks binds it
+// on a wildcard path, and the spec cannot say so.
+func TestWildcardPathParamWarns(t *testing.T) {
+	src := strings.Replace(bindModule("\tRest string `param:\"*\"`\n"), `"/a"`, `"/a/*"`, 1)
+	a, _ := analyzeProjectRoutes(t, map[string]string{
+		"go.mod":        resolveGoMod,
+		"mod/types.go":  bindDecls,
+		"mod/module.go": src,
+	})
+	ws := a.Warnings()
+	require.Len(t, ws, 2)
+	assert.Regexp(t, `^route GET /a/\* at \S+ binds its wildcard to field Rest of its request`, ws[0])
+	assert.Regexp(t, `^route GET /b at \S+ has no path parameter "\*"`, ws[1])
 }

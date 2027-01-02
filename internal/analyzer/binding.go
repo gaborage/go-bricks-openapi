@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"go/ast"
+	"strings"
 
 	"github.com/gaborage/go-bricks-openapi/internal/models"
 )
@@ -102,6 +103,31 @@ var wellKnownBinderKinds = map[string]binderKind{
 func (a *ProjectAnalyzer) warnUnbindableParams(ti *models.TypeInfo, astFile *ast.File, filePath string) {
 	if site, ok := a.payloadStructSite(ti, astFile, filePath); ok {
 		a.warnUnbindableSite(site, ti.Name)
+	}
+}
+
+// warnUnroutedPathParams warns about each path parameter of the route's request
+// that its path does not name, as when the tag says "id" and the path ":userId",
+// or the tag says "*" and OpenAPI cannot name the path's wildcard.
+// It is judged per route, not per field: another route may share the type.
+func (a *ProjectAnalyzer) warnUnroutedPathParams(route *models.Route) {
+	if route.Request == nil {
+		return
+	}
+	for i := range route.Request.Fields {
+		field := &route.Request.Fields[i]
+		if field.ParamType != paramTypePath || strings.Contains(route.Path, "{"+field.ParamName+"}") {
+			continue
+		}
+		if field.ParamName == "*" && strings.Contains(route.Path, "*") {
+			a.addWarningf("route %s %s at %s binds its wildcard to field %s of its request "+
+				"— OpenAPI has no wildcard path parameter, and the spec omits it",
+				route.Method, route.SourcePath, route.Site, field.Name)
+			continue
+		}
+		a.addWarningf("route %s %s at %s has no path parameter %q, which field %s of its request is tagged with "+
+			"— go-bricks leaves the field at its zero value, and the spec omits the parameter",
+			route.Method, route.SourcePath, route.Site, field.ParamName, field.Name)
 	}
 }
 

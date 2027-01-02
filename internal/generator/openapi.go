@@ -2424,7 +2424,10 @@ func exampleInBounds(n float64, prop *OpenAPIProperty) bool {
 }
 
 // extractParameters separates parameters (path, query, header) from body fields
-// Returns parameters array and body fields (non-parameter fields)
+// Returns parameters array and body fields (non-parameter fields). A path
+// parameter the route's path does not name is neither: OpenAPI 3.0 refuses it,
+// and go-bricks leaves its field at the zero value. The analyzer warns on it
+// (warnUnroutedPathParams).
 func (g *OpenAPIGenerator) extractParameters(route *models.Route) ([]Parameter, []models.FieldInfo) {
 	var params []Parameter
 	var bodyFields []models.FieldInfo
@@ -2433,8 +2436,12 @@ func (g *OpenAPIGenerator) extractParameters(route *models.Route) ([]Parameter, 
 		return params, bodyFields
 	}
 
+	vars := pathTemplateVars(route.Path)
 	for i := range route.Request.Fields {
 		field := &route.Request.Fields[i]
+		if field.ParamType == paramTypePath && !slices.Contains(vars, field.ParamName) {
+			continue
+		}
 		// Check if this field is a parameter (path, query, or header)
 		if field.ParamType != "" {
 			param := Parameter{

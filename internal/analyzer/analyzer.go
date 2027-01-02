@@ -1182,6 +1182,7 @@ func (w *routeWalker) routeFromCall(call *ast.CallExpr, view bindingView) *model
 		route.ErrorStatuses = handler.errorStatuses
 		route.ResultWrapper = handler.wrapper
 		route.ResponseHeaders = handler.headers
+		w.a.warnUnroutedPathParams(route)
 	}
 	for i := shape.optsIdx(); i < len(call.Args); i++ {
 		w.a.extractRouteMetadata(call.Args[i], route, w.serverAliases)

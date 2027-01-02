@@ -23,7 +23,7 @@ const (
 	defaultVersion            = "1.0.0"
 	defaultDescription        = "Test description"
 	usersAPIPath              = "/users"
-	usersIDAPIPath            = "/users/:id"
+	usersIDAPIPath            = "/users/{id}"
 	listAllUsersSummary       = "List all users"
 	generateFailedErrorMsg    = "Generate() failed: %v"
 	resultNotExpectedErrorMsg = "Expected %q, got %q"
@@ -174,7 +174,7 @@ func TestGenerateWithRoutes(t *testing.T) {
 	}
 
 	// Check routes are present
-	if !strings.Contains(spec, "/users/:id:") {
+	if !strings.Contains(spec, "/users/{id}:") {
 		t.Error("Missing GET /users/:id route")
 	}
 	if !strings.Contains(spec, "/users:") {
@@ -2181,10 +2181,23 @@ func TestExtractParameters(t *testing.T) {
 			checkParam:        checkHeaderParameter,
 		},
 		{
+			name: "path parameter the path does not name is omitted",
+			route: &models.Route{
+				Method: "POST",
+				Path:   "/users/{userId}",
+				Request: &models.TypeInfo{
+					Name:   "UserReq",
+					Fields: []models.FieldInfo{{Name: "ID", Shape: prim("int64"), ParamType: "path", ParamName: "id"}},
+				},
+			},
+			expectedParams:    0,
+			expectedBodyCount: 0,
+		},
+		{
 			name: "mixed parameters and body",
 			route: &models.Route{
 				Method: "POST",
-				Path:   "/users/:id/update",
+				Path:   "/users/{id}/update",
 				Request: &models.TypeInfo{
 					Name: "UpdateUserReq",
 					Fields: []models.FieldInfo{
