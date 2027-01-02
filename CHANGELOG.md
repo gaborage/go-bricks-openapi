@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.9.0](https://github.com/gaborage/go-bricks-openapi/compare/v0.8.0...v0.9.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **analyzer:** a project with such a route now raises a warning, which fails generate --strict.
+* **analyzer:** a route that serves a 304 gains a bodiless "304" response, and one that serves nothing else loses its "200" and the component of a payload used nowhere else.
+* **generator:** document sealed errors and ResultWithMeta on JOSE routes ([#249](https://github.com/gaborage/go-bricks-openapi/issues/249))
+
+### Fixed
+
+* **analyzer:** document a 304 result without a body ([#251](https://github.com/gaborage/go-bricks-openapi/issues/251)) ([b46ec72](https://github.com/gaborage/go-bricks-openapi/commit/b46ec72422cfb3c11796b9d512ffc3f3fece7639))
+* **analyzer:** infer a result's status despite a shadowing variable ([#250](https://github.com/gaborage/go-bricks-openapi/issues/250)) ([e08b7e5](https://github.com/gaborage/go-bricks-openapi/commit/e08b7e52f8d041973c627488ca1619a42e9ece47))
+* **analyzer:** omit path parameters the route does not name ([#273](https://github.com/gaborage/go-bricks-openapi/issues/273)) ([c4934e7](https://github.com/gaborage/go-bricks-openapi/commit/c4934e7795764b8ba5c24b4f7886e1abbab4bc19))
+* **deps:** update kin-openapi to v0.154.0 and drop uint64 examples above the int64 maximum ([#261](https://github.com/gaborage/go-bricks-openapi/issues/261)) ([0cf425c](https://github.com/gaborage/go-bricks-openapi/commit/0cf425ccd873f3aa6a7f11079932552b95096a4e))
+* **deps:** update module go.yaml.in/yaml/v3 to v3.0.6 ([#254](https://github.com/gaborage/go-bricks-openapi/issues/254)) ([c70f560](https://github.com/gaborage/go-bricks-openapi/commit/c70f560acd8492c1fe274f0f92e339b380b7be57))
+* **deps:** update module golang.org/x/mod to v0.44.0 ([#262](https://github.com/gaborage/go-bricks-openapi/issues/262)) ([35c0c1d](https://github.com/gaborage/go-bricks-openapi/commit/35c0c1dc50081a5951278e7b171e312fb0cc7880))
+* **generator:** document sealed errors and ResultWithMeta on JOSE routes ([#249](https://github.com/gaborage/go-bricks-openapi/issues/249)) ([9bf03a3](https://github.com/gaborage/go-bricks-openapi/commit/9bf03a3d0618c1b577710a4af6a7f2809fae2158))
+
 ## [0.8.0](https://github.com/gaborage/go-bricks-openapi/compare/v0.7.0...v0.8.0) (2026-12-30)
 
 
