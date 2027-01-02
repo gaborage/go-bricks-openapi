@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/getkin/kin-openapi/openapi3"
 )
 
 // fuzzFieldTypes are the types the fuzzed struct tag lands on, chosen so that
@@ -129,13 +131,25 @@ func requireValidRepeatableSpec(t *testing.T, src string) {
 	if err != nil {
 		return
 	}
-	// A kept example may still break a length, enum or pattern keyword
-	// (an accepted limit, CLAUDE.md).
-	if err := Validate(t.Context(), []byte(spec)); err != nil && !strings.Contains(err.Error(), "invalid example") {
+	if err := validateWithoutExamples(t, spec); err != nil {
 		t.Fatalf("invalid spec: %v\n%s\nfrom:\n%s", err, spec, src)
 	}
 	again, err := Generate(t.Context(), dir)
 	if err != nil || again != spec {
 		t.Fatalf("the second run differs (%v), from:\n%s", err, src)
 	}
+}
+
+// validateWithoutExamples is Validate less the examples: a kept example may
+// break a length, enum or pattern keyword (an accepted limit, CLAUDE.md), and
+// validation stops at its first error, so one would hide any error behind it.
+func validateWithoutExamples(t *testing.T, spec string) error {
+	t.Helper()
+	loader := openapi3.NewLoader()
+	loader.Context = t.Context()
+	doc, err := loader.LoadFromData([]byte(spec))
+	if err != nil {
+		return err
+	}
+	return doc.Validate(t.Context(), openapi3.DisableExamplesValidation())
 }
