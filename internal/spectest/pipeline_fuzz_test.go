@@ -96,12 +96,7 @@ func FuzzGenerateEmitsAValidSpec(f *testing.F) {
 	} {
 		f.Add(uint8(i), seed.tag, seed.path, seed.directive)
 	}
-	// An input may be refused, so an error ends its run. This one may not be:
-	// without it, a module that never loads would pass every input.
-	baseline := writeFuzzModule(f, fuzzModuleSource("string", `json:"f"`, "/things", "public"))
-	if spec, err := Generate(f.Context(), baseline); err != nil || !strings.Contains(spec, "/things:") {
-		f.Fatalf("the baseline module gives no spec for its route (%v):\n%s", err, spec)
-	}
+	requireBaselineSpec(f)
 	f.Fuzz(func(t *testing.T, typeIndex uint8, tag, path, directive string) {
 		if strings.ContainsAny(directive, "\r\n") {
 			t.Skip("a directive is one comment line")
@@ -110,19 +105,37 @@ func FuzzGenerateEmitsAValidSpec(f *testing.F) {
 			t.Skip("a path with no OpenAPI spelling the validator can judge")
 		}
 		fieldType := fuzzFieldTypes[int(typeIndex)%len(fuzzFieldTypes)]
-		dir := writeFuzzModule(t, fuzzModuleSource(fieldType, tag, path, directive))
-		spec, err := Generate(t.Context(), dir)
-		if err != nil {
-			return
-		}
-		// A kept example may still break a length, enum or pattern keyword
-		// (an accepted limit, CLAUDE.md).
-		if err := Validate(t.Context(), []byte(spec)); err != nil && !strings.Contains(err.Error(), "invalid example") {
-			t.Fatalf("F %s %q on %q under %q: %v\n%s", fieldType, tag, path, directive, err, spec)
-		}
-		again, err := Generate(t.Context(), dir)
-		if err != nil || again != spec {
-			t.Fatalf("F %s %q on %q under %q: the second run differs (%v)", fieldType, tag, path, directive, err)
-		}
+		requireValidRepeatableSpec(t, fuzzModuleSource(fieldType, tag, path, directive))
 	})
+}
+
+// requireBaselineSpec fails when a plain module gives no spec for its route. A
+// fuzzed input may be refused, so without this a module that never loads would
+// pass every input.
+func requireBaselineSpec(f *testing.F) {
+	f.Helper()
+	dir := writeFuzzModule(f, fuzzModuleSource("string", `json:"f"`, "/things", "public"))
+	if spec, err := Generate(f.Context(), dir); err != nil || !strings.Contains(spec, "/things:") {
+		f.Fatalf("the baseline module gives no spec for its route (%v):\n%s", err, spec)
+	}
+}
+
+// requireValidRepeatableSpec fails when the module src gives an invalid spec, or
+// a second run gives another one. A refused module passes.
+func requireValidRepeatableSpec(t *testing.T, src string) {
+	t.Helper()
+	dir := writeFuzzModule(t, src)
+	spec, err := Generate(t.Context(), dir)
+	if err != nil {
+		return
+	}
+	// A kept example may still break a length, enum or pattern keyword
+	// (an accepted limit, CLAUDE.md).
+	if err := Validate(t.Context(), []byte(spec)); err != nil && !strings.Contains(err.Error(), "invalid example") {
+		t.Fatalf("invalid spec: %v\n%s\nfrom:\n%s", err, spec, src)
+	}
+	again, err := Generate(t.Context(), dir)
+	if err != nil || again != spec {
+		t.Fatalf("the second run differs (%v), from:\n%s", err, src)
+	}
 }
