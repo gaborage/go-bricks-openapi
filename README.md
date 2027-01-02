@@ -355,6 +355,13 @@ nested Go module, is not.
   which also silences the warning. The diagnostic covers every field whose type
   holds a `uintptr` at any depth — `[]uintptr`, a map value
   (`map[string]uintptr`) and a named wrapper (`type Addr uintptr`) alike.
+- A `param:` tag naming no parameter of the route's path (`param:"id"` on
+  `/users/:userId`) is left out of that route's operation, because OpenAPI
+  refuses a path parameter its path does not name, and go-bricks leaves the
+  field at its zero value. Each route reports it as a warning (so `--strict`
+  fails on it), a request type shared with a route that names it included.
+  `param:"*"` on a wildcard path is left out too, since OpenAPI has no wildcard
+  path parameter, though go-bricks binds it.
 - go-bricks binds a path, query or header parameter by its kind, plus
   exactly `time.Time` and, from v0.73.0, any other type whose pointer has an
   `UnmarshalText` method. It refuses to start a service whose request has a
