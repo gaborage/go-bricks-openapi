@@ -34,7 +34,8 @@ func TestGoldenFixtures(t *testing.T) {
 
 	ran := 0
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		// Go writes a fuzz target's failing inputs to testdata/fuzz.
+		if !entry.IsDir() || entry.Name() == "fuzz" {
 			continue
 		}
 		ran++
