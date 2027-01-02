@@ -66,7 +66,7 @@ func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegist
 }
 
 // writeFuzzModule writes src as the one file of a new project and returns its root.
-func writeFuzzModule(t *testing.T, src string) string {
+func writeFuzzModule(t testing.TB, src string) string {
 	t.Helper()
 	dir := t.TempDir()
 	goMod := "module github.com/example/fuzzed\n\ngo 1.25\n\nrequire github.com/gaborage/go-bricks v0.53.0\n"
@@ -95,6 +95,12 @@ func FuzzGenerateEmitsAValidSpec(f *testing.F) {
 		{`json:"f";validate:"c"`, "/:a/a", "errors 999"},
 	} {
 		f.Add(uint8(i), seed.tag, seed.path, seed.directive)
+	}
+	// An input may be refused, so an error ends its run. This one may not be:
+	// without it, a module that never loads would pass every input.
+	baseline := writeFuzzModule(f, fuzzModuleSource("string", `json:"f"`, "/things", "public"))
+	if spec, err := Generate(f.Context(), baseline); err != nil || !strings.Contains(spec, "/things:") {
+		f.Fatalf("the baseline module gives no spec for its route (%v):\n%s", err, spec)
 	}
 	f.Fuzz(func(t *testing.T, typeIndex uint8, tag, path, directive string) {
 		if strings.ContainsAny(directive, "\r\n") {
